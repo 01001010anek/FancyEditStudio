@@ -8,7 +8,5 @@ pyinstaller --noconfirm --windowed --name FancyEditStudio ^
   --add-data "static;static" --add-data "assets;assets" ^
   --collect-all rembg --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-all webview --collect-all pymatting ^
   app.py || exit /b 1
-if not exist ffmpeg.zip powershell -Command "Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip"
-powershell -Command "Expand-Archive -Force ffmpeg.zip ffmpeg_tmp; Copy-Item ffmpeg_tmp\*\bin\ffmpeg.exe,ffmpeg_tmp\*\bin\ffprobe.exe dist\FancyEditStudio\"
-rmdir /s /q ffmpeg_tmp
+powershell -NoProfile -ExecutionPolicy Bypass -File get_ffmpeg.ps1 || exit /b 1
 echo Gotowe: dist\FancyEditStudio\FancyEditStudio.exe
