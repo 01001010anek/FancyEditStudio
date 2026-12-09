@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="pl"><head><meta charset="utf-8"><title>FancyEdit Studio</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+@font-face{font-family:Pop;src:url(/assets/Poppins-Bold.ttf)}
+:root{--bg:#1a1c21;--p1:#22252c;--p2:#2a2e36;--ln:#343943;--tx:#e9e7e2;--mu:#8d93a0;--blue:#5b7bff;--amb:#ffb02e;--rose:#ff5d73}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--tx);font:13px/1.4 "Segoe UI",system-ui,sans-serif;display:grid;grid-template-rows:46px 1fr 236px;grid-template-columns:262px 1fr 350px;overflow:hidden}
+header{grid-column:1/4;display:flex;align-items:center;gap:14px;padding:0 14px;border-bottom:1px solid var(--ln);background:var(--p1)}
+header b{font:15px Pop;letter-spacing:.2px}header .sp{flex:1}
+button,select,input{font:inherit;color:inherit}
+.btn{background:var(--p2);border:1px solid var(--ln);border-radius:7px;padding:5px 11px;cursor:pointer}
+.btn:hover{border-color:var(--blue)}.btn.pri{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+aside{background:var(--p1);border-right:1px solid var(--ln);overflow:auto;padding:12px}
+aside h4,.rt h4{margin:14px 0 7px;font:600 11px Pop;color:var(--mu);letter-spacing:.4px}aside h4:first-child{margin-top:0}
+.st{display:flex;gap:10px;align-items:center;padding:8px;border:1px solid var(--ln);border-radius:9px;margin-bottom:6px;cursor:pointer;background:var(--p2)}
+.st.on{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}.st i{width:34px;height:46px;border-radius:5px;flex:none;display:grid;place-items:center;font:700 11px Pop;color:#fff}
+.st small{color:var(--mu);display:block;font-size:11px}
+label.row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
+select,input[type=range]{background:var(--p2);border:1px solid var(--ln);border-radius:6px;padding:3px 6px}input[type=range]{padding:0;width:120px}
+main{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px;min-height:0;background:#14161a}
+.vw{position:relative;height:calc(100% - 38px);aspect-ratio:9/16;background:#000;border-radius:8px;overflow:hidden;box-shadow:0 8px 30px #0008}
+.vw video,.vw img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#ov{position:absolute;inset:0;pointer-events:none;font-family:Pop}
+#cap{position:absolute;left:4%;right:4%;top:74%;transform:translateY(-50%);text-align:center;font-size:clamp(14px,2.1vw,30px);-webkit-text-stroke:5px #000;paint-order:stroke fill;line-height:1.15}
+#ghost{position:absolute;left:0;right:0;transform:translateY(-50%);text-align:center;font-size:clamp(30px,6vw,86px);opacity:.5;line-height:1}
+#ghost.card{background:#fff3;border:1px solid #fff8;border-radius:18px;margin:0 22%;backdrop-filter:blur(8px);font-size:clamp(20px,3.4vw,46px);padding:8px}
+#ghost small{display:block;font:11px "Segoe UI";opacity:.8;color:#fff;-webkit-text-stroke:0;margin-top:4px}
+.ctl{display:flex;gap:8px;align-items:center}
+.rt{background:var(--p1);border-left:1px solid var(--ln);display:flex;flex-direction:column;min-height:0;padding:12px}
+#words{flex:1;overflow:auto;line-height:2.15;font-size:14px;padding:8px;background:var(--bg);border:1px solid var(--ln);border-radius:8px;margin-top:6px}
+.w{padding:2px 4px;margin:0 1px;border-radius:5px;cursor:pointer;outline:none}.w:hover{background:var(--p2)}
+.w.now{background:#5b7bff55}.w.sel{box-shadow:0 0 0 1.5px var(--blue)}.w.key{color:var(--amb);font-weight:700;background:#ffb02e1c}
+.w.cut{color:var(--rose);text-decoration:line-through;opacity:.7}
+.tb{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.tb .btn{padding:4px 9px}
+.kbd{color:var(--mu);font-size:11px}
+footer{grid-column:1/4;background:var(--p1);border-top:1px solid var(--ln);display:grid;grid-template-columns:96px 1fr;min-height:0}
+#tl-l{border-right:1px solid var(--ln);padding-top:26px}#tl-l div{height:44px;display:flex;align-items:center;padding-left:12px;color:var(--mu);font-size:11px;border-bottom:1px solid var(--ln)}
+#tl{overflow:auto;position:relative}#tli{position:relative;height:100%}
+.tk{position:absolute;left:0;right:0;height:44px;border-bottom:1px solid var(--ln)}
+#ruler{position:absolute;top:0;height:26px;left:0;right:0;border-bottom:1px solid var(--ln);cursor:pointer;background:var(--p2)}
+#ruler span{position:absolute;top:8px;font-size:10px;color:var(--mu);padding-left:3px;border-left:1px solid var(--ln);height:18px}
+.bl{position:absolute;top:6px;height:32px;border-radius:5px;font-size:11px;padding:6px 6px;overflow:hidden;white-space:nowrap;cursor:pointer}
+.bl.c{background:#3b4254;border:1px solid #4a5268}.bl.k{background:#ffb02e33;border:1px solid var(--amb);color:var(--amb)}
+.bl.x{background:repeating-linear-gradient(45deg,#ff5d7344,#ff5d7344 5px,#ff5d7311 5px,#ff5d7311 10px);border:1px solid var(--rose);z-index:2}
+.bl.m{background:#5b7bff22;border:1px solid var(--blue);color:#9fb2ff}
+#vbar{position:absolute;top:4px;height:36px;background:#2f3646;border:1px solid #4a5268;border-radius:6px;overflow:hidden}#vbar canvas{width:100%;height:100%;opacity:.8}
+.hd{position:absolute;top:2px;width:9px;height:40px;background:var(--blue);border-radius:3px;cursor:ew-resize;z-index:4}
+#ph{position:absolute;top:0;bottom:0;width:2px;background:var(--blue);z-index:6;pointer-events:none}#ph:before{content:"";position:absolute;top:0;left:-5px;border:6px solid transparent;border-top-color:var(--blue)}
+#wel{position:fixed;inset:0;background:#14161aee;display:grid;place-items:center;z-index:20}
+#drop{width:520px;padding:46px 30px;border:2px dashed var(--ln);border-radius:16px;text-align:center;background:var(--p1)}
+#drop.h{border-color:var(--blue)}#drop h1{font:26px Pop;margin:0 0 8px}#drop p{color:var(--mu);margin:6px 0}
+#recent{margin-top:16px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+#bar{height:3px;background:var(--blue);width:0;transition:width .2s}
+#toast{position:fixed;right:16px;bottom:250px;background:var(--p2);border:1px solid var(--ln);padding:9px 13px;border-radius:9px;z-index:30;display:none;max-width:340px}
+</style></head><body>
+<header><b>FancyEdit Studio</b><span id="pn" class="kbd"></span><span class="sp"></span>
+<button class="btn" id="bq">Szybki podgląd 540p</button><button class="btn pri" id="be">Eksportuj MP4</button></header>
+<aside>
+<h4>STYL EDYCJI</h4><div id="sty"></div>
+<h4>WYCINANIE OSOBY</h4>
+<label class="row">Silnik<select id="o-cutout"><option value="auto">Auto</option><option value="rembg">Sieć (rembg)</option><option value="grabcut">GrabCut (awaryjny)</option></select></label>
+<div class="kbd" id="cinfo"></div>
+<h4>DŹWIĘK</h4>
+<label class="row">Odszumianie<select id="o-denoise"><option value="off">Wyłączone</option><option value="light">Lekkie</option><option value="strong">Mocne</option></select></label>
+<label class="row">Muzyka<button class="btn" id="mbtn">Wybierz…</button></label><input type="file" id="mfile" accept="audio/*" hidden>
+<label class="row">Głośność<input type="range" id="o-mv" min="0.05" max="0.5" step="0.01"></label>
+<h4>RUCH I EKSPORT</h4>
+<label class="row">Punch-in<input type="range" id="o-punch" min="1" max="1.2" step="0.01"></label>
+<label class="row">Napisy<input type="checkbox" id="o-caption"></label>
+<label class="row">Rozdzielczość<select id="o-h"><option value="1280">720×1280</option><option value="1920">1080×1920</option></select></label>
+<div id="dl" style="margin-top:12px"></div>
+</aside>
+<main>
+<div class="vw"><video id="v" playsinline></video><div id="ov"><div id="ghost"></div><div id="cap"></div></div><img id="fi" hidden></div>
+<div class="ctl"><button class="btn" id="pp">▶</button><span id="tm" class="kbd" style="min-width:90px">0.0 / 0.0</span>
+<button class="btn" id="bf">Klatka z efektami</button><span class="kbd">spacja = odtwarzaj</span></div>
+</main>
+<div class="rt"><h4 style="margin-top:0">TRANSKRYPT</h4>
+<div class="tb"><select id="lang"><option value="pl">polski</option><option value="en">English</option><option value="auto">auto</option></select>
+<select id="model"><option>base</option><option selected>small</option><option>medium</option></select>
+<button class="btn pri" id="bt">Transkrybuj</button><button class="btn" id="bp">Wklej tekst</button></div>
+<div class="tb" id="wtb"><button class="btn" data-a="key">★ Słowo-klucz</button><button class="btn" data-a="cut">✂ Wytnij</button><button class="btn" data-a="merge">Scal</button><button class="btn" data-a="del">Usuń</button></div>
+<div id="words"></div>
+<div class="kbd" style="margin-top:6px">klik = skocz · shift = zakres · dwuklik = popraw · K ★ · X ✂ · Del usuń</div></div>
+<footer><div id="tl-l"><div>Wideo</div><div>Napisy</div><div>Słowa-klucze</div><div>Muzyka</div></div>
+<div id="tl"><div id="tli"><div id="ruler"></div>
+<div class="tk" style="top:26px" id="t-v"></div><div class="tk" style="top:70px" id="t-c"></div><div class="tk" style="top:114px" id="t-k"></div><div class="tk" style="top:158px" id="t-m"></div><div id="ph"></div></div></div></footer>
+<div id="wel"><div id="drop"><h1>FancyEdit Studio</h1><p>Upuść nagranie (mov, mp4) albo kliknij.</p><p class="kbd">Transkrypcja, wycinanie osoby i render działają lokalnie na Twoim komputerze.</p>
+<div id="recent"></div><input type="file" id="ff" accept="video/*" hidden></div></div>
+<div id="toast"></div><div id="bar" style="position:fixed;top:0;left:0;z-index:40"></div>
+<script>
+const $=s=>document.querySelector(s),v=$("#v");
+let S=null,INFO=null,sel=new Set(),anchor=null,pps=70,cur=-1,tmr=null;
+const J=(u,b)=>fetch(u,b?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{}).then(r=>r.json());
+const toast=(t,ms=3500)=>{const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(e._t);if(ms)e._t=setTimeout(()=>e.style.display="none",ms)};
+const bar=p=>$("#bar").style.width=(p*100)+"%";
+const fmt=t=>t.toFixed(1);
+function save(){clearTimeout(tmr);tmr=setTimeout(()=>J("/api/project/"+S.id,S),400)}
+function poll(jid,fn){return new Promise((ok,no)=>{const k=async()=>{const j=await J("/api/job/"+jid);bar(j.p||0);fn&&fn(j);
+ if(j.state==="done"){bar(0);ok(j.res)}else if(j.state==="error"){bar(0);no(new Error(j.msg))}else setTimeout(k,600)};k()})}
+const ST=()=>INFO.styles.find(s=>s.id===S.style);
+
+async function init(){
+ INFO=await J("/api/info");
+ if(!INFO.ffmpeg)toast("Brak ffmpeg w PATH – zainstaluj ffmpeg (README).",0);
+ $("#cinfo").textContent=INFO.rembg?"Model sieci wykryty (lepsze krawędzie).":"Brak rembg – użyję GrabCut (słabszy).";
+ $("#bt").disabled=!INFO.whisper;if(!INFO.whisper)$("#bt").title="pip install faster-whisper";
+ $("#sty").innerHTML=INFO.styles.map(s=>`<div class="st" data-id="${s.id}"><i style="background:linear-gradient(160deg,${s.accent},${s.kcolor})">Aa</i><div><b>${s.name}</b><small>${s.desc}</small></div></div>`).join("");
+ document.querySelectorAll(".st").forEach(e=>e.onclick=()=>{S.style=e.dataset.id;save();styleUI();ovUpdate(v.currentTime)});
+ const rc=await J("/api/projects");$("#recent").innerHTML=rc.map(r=>`<button class="btn" data-p="${r.id}">${r.name}</button>`).join("");
+ document.querySelectorAll("#recent .btn").forEach(b=>b.onclick=()=>load(b.dataset.p));
+ const h=location.hash.slice(1);if(h)load(h);
+}
+const drop=$("#drop");
+drop.onclick=e=>{if(e.target.tagName!=="BUTTON")$("#ff").click()};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("h")};drop.ondragleave=()=>drop.classList.remove("h");
+drop.ondrop=e=>{e.preventDefault();up(e.dataTransfer.files[0])};$("#ff").onchange=e=>up(e.target.files[0]);
+function up(f){if(!f)return;toast("Wgrywam i przygotowuję podgląd…",0);const fd=new FormData();fd.append("file",f);
+ const x=new XMLHttpRequest();x.open("POST","/api/upload");x.upload.onprogress=e=>bar(e.loaded/e.total*.5);
+ x.onload=async()=>{const r=JSON.parse(x.responseText);await poll(r.job);toast("Gotowe");load(r.pid)};x.send(fd)}
+async function load(pid){
+ S=await J("/api/project/"+pid);location.hash=pid;$("#wel").style.display="none";$("#pn").textContent=S.name;
+ v.src="/api/proxy/"+pid;S.opts=Object.assign({cutout:"auto",denoise:"light",punch:1.06,h:1920,caption:true,music_vol:.18},S.opts||{});
+ for(const k of["cutout","denoise","h"])$("#o-"+k).value=S.opts[k];
+ $("#o-punch").value=S.opts.punch;$("#o-mv").value=S.opts.music_vol;$("#o-caption").checked=S.opts.caption;
+ if(S.opts.music)$("#mbtn").textContent="Zmień ("+S.opts.music+")";
+ styleUI();drawAll();wave()}
+function styleUI(){document.querySelectorAll(".st").forEach(e=>e.classList.toggle("on",e.dataset.id===S.style));drawTL()}
+const bind=(id,k,f=x=>x)=>$("#o-"+id).onchange=$("#o-"+id).oninput=e=>{S.opts[k]=f(e.target.type==="checkbox"?e.target.checked:e.target.value);save();ovUpdate(v.currentTime)};
+bind("cutout","cutout");bind("denoise","denoise");bind("punch","punch",parseFloat);bind("mv","music_vol",parseFloat);bind("caption","caption");bind("h","h",x=>+x);
+$("#mbtn").onclick=()=>$("#mfile").click();
+$("#mfile").onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=new FormData();fd.append("file",f);
+ const r=await(await fetch("/api/music/"+S.id,{method:"POST",body:fd})).json();S.opts.music=r.name;$("#mbtn").textContent="Zmień ("+r.label+")";save();drawTL()};
+
+/* ---------- słowa ---------- */
+function drawAll(){drawWords();drawTL()}
+function drawWords(){
+ const c=$("#words");c.innerHTML="";
+ if(!S.words.length){c.innerHTML='<span class="kbd">Brak transkryptu. Kliknij „Transkrybuj” albo „Wklej tekst” (czasy przybliżone).</span>';return}
+ S.words.forEach((w,i)=>{const s=document.createElement("span");s.className="w"+(w.key?" key":"")+(w.cut?" cut":"")+(sel.has(i)?" sel":"");s.textContent=w.w;s.dataset.i=i;
+  s.onclick=e=>pick(i,e);s.ondblclick=()=>edit(s,i);c.append(s," ")});
+}
+function pick(i,e){
+ if(e&&e.shiftKey&&anchor!=null){sel=new Set();for(let k=Math.min(anchor,i);k<=Math.max(anchor,i);k++)sel.add(k)}
+ else if(e&&(e.ctrlKey||e.metaKey)){sel.has(i)?sel.delete(i):sel.add(i);anchor=i}
+ else{sel=new Set([i]);anchor=i}
+ if(!(e&&e.shiftKey))v.currentTime=S.words[i].s;drawWords();drawTL()}
+function edit(el,i){el.contentEditable=true;el.focus();document.getSelection().selectAllChildren(el);
+ const done=()=>{el.contentEditable=false;const t=el.textContent.trim();if(!t)S.words.splice(i,1);else S.words[i].w=t;sel.clear();save();drawAll()};
+ el.onblur=done;el.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();el.blur()}e.stopPropagation()}}
+function act(a){
+ const ix=[...sel].sort((x,y)=>x-y);if(!ix.length)return;const W=S.words;
+ if(a==="key"||a==="cut"){const f=a==="key"?"key":"cut",on=!ix.every(i=>W[i][f]);ix.forEach(i=>W[i][f]=on)}
+ if(a==="del"){S.words=W.filter((_,i)=>!sel.has(i));sel.clear()}
+ if(a==="merge"&&ix.length>1){const f=W[ix[0]];f.w=ix.map(i=>W[i].w).join(" ");f.e=W[ix.at(-1)].e;f.key=ix.some(i=>W[i].key);f.cut=false;S.words=W.filter((_,i)=>!ix.slice(1).includes(i));sel=new Set([ix[0]])}
+ save();drawAll()}
+document.querySelectorAll("#wtb .btn").forEach(b=>b.onclick=()=>act(b.dataset.a));
+addEventListener("keydown",e=>{if(!S||e.target.isContentEditable||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
+ if(e.code==="Space"){e.preventDefault();v.paused?v.play():v.pause()}
+ else if(e.key==="k"||e.key==="K")act("key");else if(e.key==="x"||e.key==="X")act("cut");else if(e.key==="Delete"||e.key==="Backspace")act("del")});
+$("#bt").onclick=async()=>{if(S.words.length&&!confirm("Nadpisać obecny transkrypt?"))return;
+ toast("Transkrypcja… (pierwszy raz pobiera model)",0);
+ try{const r=await J("/api/transcribe/"+S.id,{lang:$("#lang").value,model:$("#model").value});S.words=await poll(r.job);sel.clear();save();drawAll();toast("Gotowe: "+S.words.length+" słów")}catch(e){toast("Błąd: "+e.message,8000)}};
+$("#bp").onclick=()=>{const t=prompt("Wklej tekst filmu (czasy zostaną rozłożone proporcjonalnie – to przybliżenie, popraw je przez Transkrybuj).");if(!t)return;
+ const ws=t.trim().split(/\s+/),tot=ws.reduce((a,w)=>a+w.length+2,0),[a,b]=S.trim;let c=a;
+ S.words=ws.map(w=>{const d=(w.length+2)/tot*(b-a),o={w,s:+c.toFixed(3),e:+(c+d*.9).toFixed(3),key:false,cut:false};c+=d;return o});save();drawAll()};
+
+/* ---------- odtwarzanie / overlay ---------- */
+function chunks(){const o=[];let c=[];S.words.filter(w=>!w.cut).forEach(w=>{if(c.length&&(c.length>=3||w.s-c.at(-1).e>.45||/[.!?…]$/.test(c.at(-1).w))){o.push(c);c=[]}c.push(w)});if(c.length)o.push(c);return o}
+function keys(){const o=[];let g=[];const fl=()=>{if(g.length)o.push(g)};S.words.filter(w=>!w.cut).forEach(w=>{if(w.key&&g.length&&w.s-g.at(-1).e<.5)g.push(w);else if(w.key){fl();g=[w]}else{fl();g=[]}});fl();return o}
+function ovUpdate(t){
+ const st=ST(),cap=$("#cap"),gh=$("#ghost");let h="";
+ if(S.opts.caption){const ch=chunks().find(c=>t>=c[0].s&&t<c.at(-1).e+.25);
+  if(ch){const a=ch.filter(w=>w.s<=t).length-1;h=ch.map((w,i)=>`<span style="color:${i===a?st.hl:"#fff"}">${st.upper?w.w.toUpperCase():w.w}</span>`).join(" ")}}
+ cap.innerHTML=h;
+ const k=keys().find(g=>t>=g[0].s-.05&&t<=g.at(-1).e+.6);
+ if(k){gh.style.display="block";gh.className=st.kmode==="card"?"card":"";gh.style.top=(st.ky*100)+"%";gh.style.color=st.kcolor;
+  gh.innerHTML=k.map(w=>w.w).join(" ")+(st.kmode==="behind"?"<small>za osobą w renderze</small>":"")}else gh.style.display="none";
+ $("#tm").textContent=fmt(t)+" / "+fmt(S.dur)}
+function loop(){if(S){const t=v.currentTime;
+ const cw=S.words.find(w=>w.cut&&t>=w.s&&t<w.e);if(cw&&!v.paused)v.currentTime=cw.e;
+ if(S.trim&&t>=S.trim[1]&&!v.paused){v.pause();v.currentTime=S.trim[1]}
+ const i=S.words.findIndex(w=>t>=w.s&&t<w.e);if(i!==cur){document.querySelector(".w.now")?.classList.remove("now");cur=i;if(i>=0){const e=document.querySelector(`.w[data-i="${i}"]`);e?.classList.add("now");e?.scrollIntoView({block:"nearest"})}}
+ ovUpdate(t);$("#ph").style.left=(t*pps)+"px";const tl=$("#tl");if(!v.paused){const x=t*pps;if(x>tl.scrollLeft+tl.clientWidth-40||x<tl.scrollLeft)tl.scrollLeft=x-60}
+ $("#pp").textContent=v.paused?"▶":"❚❚"}
+ requestAnimationFrame(loop)}
+$("#pp").onclick=()=>v.paused?v.play():v.pause();requestAnimationFrame(loop);v.onseeked=()=>{};
+$("#bf").onclick=async()=>{const fi=$("#fi");if(!fi.hidden){fi.hidden=true;$("#bf").textContent="Klatka z efektami";return}
+ toast("Renderuję klatkę…",0);const r=await fetch("/api/frame/"+S.id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({project:S,t:v.currentTime})});
+ if(!r.ok){toast("Błąd: "+(await r.json()).error,8000);return}fi.src=URL.createObjectURL(await r.blob());fi.hidden=false;$("#bf").textContent="Wróć do wideo";toast("Gotowe",800)};
+$("#fi").onclick=()=>$("#bf").click();
+
+/* ---------- timeline ---------- */
+function drawTL(){
+ if(!S)return;const W=Math.max(S.dur*pps+80,$("#tl").clientWidth);$("#tli").style.width=W+"px";
+ const r=$("#ruler");r.innerHTML="";const step=pps>50?1:pps>25?2:5;for(let t=0;t<=S.dur;t+=step){const s=document.createElement("span");s.style.left=t*pps+"px";s.textContent=t+"s";r.append(s)}
+ const [a,b]=S.trim,tv=$("#t-v");tv.innerHTML=`<div id="vbar" style="left:${a*pps}px;width:${(b-a)*pps}px"><canvas id="wv"></canvas></div><div class="hd" id="h0" style="left:${a*pps-4}px"></div><div class="hd" id="h1" style="left:${b*pps-4}px"></div>`;
+ S.words.filter(w=>w.cut).forEach(w=>tv.insertAdjacentHTML("beforeend",`<div class="bl x" style="left:${w.s*pps}px;width:${Math.max(3,(w.e-w.s)*pps)}px" title="${w.w}"></div>`));
+ const blk=(id,items,cls,lab)=>{$(id).innerHTML=items.map(([s,e,t,i])=>`<div class="bl ${cls}" data-i="${i}" style="left:${s*pps}px;width:${Math.max(6,(e-s)*pps)}px">${t}</div>`).join("")};
+ const idx=w=>S.words.indexOf(w);
+ blk("#t-c",chunks().map(c=>[c[0].s,c.at(-1).e,c.map(w=>w.w).join(" "),idx(c[0])]),"c");
+ blk("#t-k",keys().map(g=>[g[0].s,g.at(-1).e,"★ "+g.map(w=>w.w).join(" "),idx(g[0])]),"k");
+ if(S.opts.music)$("#t-m").innerHTML=`<div class="bl m" style="left:${a*pps}px;width:${(b-a)*pps}px">♪ ${S.opts.music}</div>`;else $("#t-m").innerHTML="";
+ document.querySelectorAll("#t-c .bl,#t-k .bl").forEach(e=>e.onclick=()=>{const i=+e.dataset.i;sel=new Set([i]);anchor=i;v.currentTime=S.words[i].s;drawWords();document.querySelector(`.w[data-i="${i}"]`)?.scrollIntoView({block:"center"})});
+ for(const [id,k] of[["h0",0],["h1",1]])$("#"+id).onpointerdown=e=>{e.preventDefault();const mv=ev=>{const x=ev.clientX-$("#tli").getBoundingClientRect().left;
+   let t=Math.min(S.dur,Math.max(0,x/pps));if(k===0)t=Math.min(t,S.trim[1]-.5);else t=Math.max(t,S.trim[0]+.5);S.trim[k]=+t.toFixed(2);drawTL();wave()};
+   const up=()=>{removeEventListener("pointermove",mv);removeEventListener("pointerup",up);save()};addEventListener("pointermove",mv);addEventListener("pointerup",up)};
+ $("#ph").style.left=v.currentTime*pps+"px"}
+const seekX=e=>{const x=e.clientX-$("#tli").getBoundingClientRect().left;v.currentTime=Math.min(S.dur,Math.max(0,x/pps))};
+$("#ruler").onpointerdown=e=>{seekX(e);const mv=ev=>seekX(ev),up=()=>{removeEventListener("pointermove",mv);removeEventListener("pointerup",up)};addEventListener("pointermove",mv);addEventListener("pointerup",up)};
+$("#tl").addEventListener("wheel",e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();pps=Math.min(300,Math.max(15,pps*(e.deltaY<0?1.15:.87)));drawTL();wave()}},{passive:false});
+let PK=null;
+async function wave(){try{if(!PK){const ab=await(await fetch("/api/proxy/"+S.id)).arrayBuffer();const au=await new AudioContext().decodeAudioData(ab);const d=au.getChannelData(0),n=Math.floor(S.dur*50);PK=new Float32Array(n);
+  const bs=Math.floor(d.length/n);for(let i=0;i<n;i++){let m=0;for(let j=0;j<bs;j+=8)m=Math.max(m,Math.abs(d[i*bs+j]||0));PK[i]=m}}
+ const c=$("#wv");if(!c)return;const [a,b]=S.trim,w=Math.max(10,Math.floor((b-a)*pps)),ctx=(c.width=w,c.height=36,c.getContext("2d"));ctx.fillStyle="#9fb2ff";
+ for(let x=0;x<w;x++){const p=PK[Math.min(PK.length-1,Math.floor((a+x/pps)*50))]||0,h=Math.max(1,p*34);ctx.fillRect(x,18-h/2,1,h)}}catch(e){}}
+
+/* ---------- eksport ---------- */
+async function exp(prev){toast(prev?"Renderuję podgląd…":"Renderuję…",0);$("#be").disabled=$("#bq").disabled=true;
+ try{const r=await J("/api/render/"+S.id,{project:S,preview:prev});const n=await poll(r.job,j=>toast((prev?"Podgląd ":"Eksport ")+Math.round(j.p*100)+"%",0));
+  $("#dl").innerHTML=`<a class="btn pri" href="/api/download/${S.id}/${encodeURIComponent(n)}">Pobierz ${n}</a>`;toast("Gotowe",2500)}
+ catch(e){toast("Błąd renderu: "+e.message,9000)}$("#be").disabled=$("#bq").disabled=false}
+$("#be").onclick=()=>exp(false);$("#bq").onclick=()=>exp(true);
+init();
+</script></body></html>

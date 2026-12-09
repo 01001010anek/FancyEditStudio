@@ -1,0 +1,15 @@
+name: build-exe
+on: [workflow_dispatch, push]
+jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: .\build_exe.bat
+        shell: cmd
+      - run: Compress-Archive -Path dist\FancyEditStudio -DestinationPath FancyEditStudio-win.zip
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with: { name: FancyEditStudio-win, path: FancyEditStudio-win.zip }
