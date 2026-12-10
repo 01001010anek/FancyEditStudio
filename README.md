@@ -25,3 +25,9 @@ Pierwsze użycie pobiera modele Whisper i u2net_human_seg (internet). Projekty: 
 - **Bez instalowania czegokolwiek:** wrzuć ten folder na GitHub (repo) → zakładka Actions → „build-exe” → Run workflow → pobierz artefakt `FancyEditStudio-win.zip`.
 - Okno wymaga Microsoft Edge WebView2 (jest w Windows 10/11). Log błędów: `%USERPROFILE%\FancyEditStudio\log.txt`.
 - Modele (Whisper, wycinanie osoby) pobierają się przy pierwszym użyciu – wymagany internet.
+
+## Nowości (v2)
+- Panel „Tło i osoba”: wycięcie osoby na całym filmie (tło: kolor, gradient, obraz, rozmycie), jakość/krawędź/miękkość maski, „Pokaż maskę”.
+- Presety (Studio, Spotlight, Glass UI, Kinetic, Szybki, Rozmyte tło) = styl + tło + ruch jednym kliknięciem.
+- Auto słowa-klucze (heurystyka), „yyy/eee” do wycięcia, wycinanie ciszy, cofnij/ponów (Ctrl+Z), eksport SRT, fala dźwięku.
+- „Przygotuj modele” pobiera Whisper i model wycinania z góry. Modele: `%USERPROFILE%\FancyEditStudio\models` (naprawa błędu WinError 3).

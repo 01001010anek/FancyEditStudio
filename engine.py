@@ -8,6 +8,15 @@ NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 FONT_PATH = os.path.join(HERE, "assets", "Poppins-Bold.ttf")
 EXIT = 0.18
 
+MODELS = os.path.join(os.path.expanduser("~"), "FancyEditStudio", "models")
+def setup_env():
+    for sub in ("hf/hub", "u2net", "whisper"): os.makedirs(os.path.join(MODELS, sub), exist_ok=True)
+    os.environ["HF_HOME"] = os.path.join(MODELS, "hf"); os.environ["HF_HUB_CACHE"] = os.path.join(MODELS, "hf", "hub")
+    os.environ["U2NET_HOME"] = os.path.join(MODELS, "u2net")
+    os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"; os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+setup_env()
+
 def run(cmd): return subprocess.run(cmd, check=True, capture_output=True, creationflags=NOWIN)
 def have(mod):
     try: importlib.import_module(mod); return True
@@ -35,34 +44,54 @@ def make_proxy(src, dst, W=540, H=960):
 
 # ---------------------------------------------------------------- transkrypcja
 def transcribe(src, lang="pl", model="small", cb=None):
-    from faster_whisper import WhisperModel
+    setup_env()
+    cb = cb or (lambda *a: None)
+    try: from faster_whisper import WhisperModel
+    except Exception as e: raise RuntimeError(f"Brak faster-whisper: {e}")
     tmp = tempfile.mktemp(suffix=".wav")
     run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000",tmp])
-    m = WhisperModel(model, device="cpu", compute_type="int8")
+    cb(.02, "Ładuję model (pierwszy raz pobiera go z internetu)…")
+    try: m = WhisperModel(model, device="cpu", compute_type="int8", download_root=os.path.join(MODELS, "whisper"))
+    except Exception as e: raise RuntimeError(f"Nie udało się załadować modelu '{model}': {e}. Sprawdź internet albo użyj 'Przygotuj modele'.")
+    cb(.08, "Transkrybuję…")
     segs, info = m.transcribe(tmp, language=None if lang == "auto" else lang, word_timestamps=True, vad_filter=True)
     words = []
-    for s in segs:
-        for w in (s.words or []):
+    for sg in segs:
+        for w in (sg.words or []):
             t = w.word.strip()
             if t: words.append(dict(w=t, s=round(w.start,3), e=round(w.end,3), key=False, cut=False))
-        if cb and info.duration: cb(min(.99, s.end / info.duration))
+        if info.duration: cb(min(.98, .08 + .9*sg.end/info.duration), f"Transkrybuję… {len(words)} słów")
     os.remove(tmp)
     return words
 
+def prepare(model="small", cb=None):
+    setup_env(); cb = cb or (lambda *a: None)
+    cb(.05, "Pobieram model wycinania osoby (~170 MB)…")
+    sg = Segmenter("rembg")
+    if sg.backend != "rembg": raise RuntimeError("Model wycinania: " + (sg.err or "błąd"))
+    _SEG["rembg"] = _SEG["auto"] = sg
+    cb(.4, "Pobieram model transkrypcji…")
+    from faster_whisper import WhisperModel
+    WhisperModel(model, device="cpu", compute_type="int8", download_root=os.path.join(MODELS, "whisper"))
+    cb(1, "Gotowe"); return "ok"
+
 # ---------------------------------------------------------------- wycinanie osoby
 class Segmenter:
-    """rembg (u2net_human_seg) jesli jest, inaczej GrabCut (bez modeli, slabszy)."""
+    """rembg (u2net_human_seg) jesli dziala, inaczej GrabCut (bez modeli, slabszy)."""
     def __init__(self, backend="auto"):
-        self.session, self.prev, self.backend = None, None, "grabcut"
-        if backend in ("auto", "rembg") and have("rembg"):
-            try:
-                from rembg import new_session
-                self.session = new_session("u2net_human_seg"); self.backend = "rembg"
-            except Exception: self.session = None
+        self.session, self.backend, self.err, self.t = None, "grabcut", "", __import__("time").time()
+        self.prev, self.n, self.last, self.stride, self.edge, self.soft = None, 0, None, 3, 0.0, 1.0
+        if backend in ("auto", "rembg"):
+            if not have("rembg"): self.err = "pakiet rembg niedostępny w tej aplikacji"
+            else:
+                try:
+                    from rembg import new_session
+                    self.session = new_session("u2net_human_seg"); self.backend = "rembg"
+                except Exception as e: self.err = f"{type(e).__name__}: {e}"[:220]
     def reset(self): self.prev, self.n, self.last = None, 0, None
     def mask(self, bgr):
-        self.n = getattr(self, "n", 0) + 1
-        if self.backend == "rembg" and getattr(self, "last", None) is not None and self.n % 3 != 1: return self.last  # co 3. klatka
+        self.n += 1
+        if self.backend == "rembg" and self.last is not None and (self.n-1) % max(1, self.stride) != 0: return self.last
         h, w = bgr.shape[:2]
         sc = (512 if self.backend == "rembg" else 270) / max(h, w)
         small = cv2.resize(bgr, (max(2,int(w*sc)), max(2,int(h*sc))), interpolation=cv2.INTER_AREA)
@@ -70,8 +99,10 @@ class Segmenter:
         if self.prev is not None and self.prev.shape == m.shape: m = 0.6*m + 0.4*self.prev
         self.prev = m
         m = cv2.resize(m, (w, h), interpolation=cv2.INTER_CUBIC)
-        m = np.clip((m - 0.35) / 0.3, 0, 1)
-        self.last = cv2.GaussianBlur(m, (0, 0), max(1, w/540)).astype(np.float32)
+        thr = .5 + self.edge*.15
+        m = np.clip((m - (thr-.15)) / .3, 0, 1)
+        if self.soft > 0: m = cv2.GaussianBlur(m, (0, 0), max(.3, w/540*self.soft))
+        self.last = m.astype(np.float32)
         return self.last
     def _rembg(self, small):
         from rembg import remove
@@ -96,8 +127,25 @@ class Segmenter:
 
 _SEG = {}
 def get_seg(b):
-    if b not in _SEG: _SEG[b] = Segmenter(b)
-    return _SEG[b]
+    import time
+    sg = _SEG.get(b)
+    if sg is None or (sg.backend == "grabcut" and b != "grabcut" and time.time() - sg.t > 20): sg = _SEG[b] = Segmenter(b)
+    return sg
+def seg_note():
+    sg = _SEG.get("auto") or _SEG.get("rembg")
+    return f"Wycinanie osoby działa w trybie awaryjnym (GrabCut). Powód: {sg.err}" if sg and sg.backend == "grabcut" and sg.err else ""
+
+class LazySeg:
+    def __init__(self, o): self.o, self.i = o, None
+    def _get(self):
+        if self.i is None:
+            self.i = get_seg(self.o.get("cutout", "auto")); self.i.reset()
+            self.i.stride = {"fast": 3, "good": 2, "best": 1}.get(self.o.get("mask_q", "fast"), 3)
+            self.i.edge = float(self.o.get("mask_edge", 0) or 0); self.i.soft = float(self.o.get("mask_soft", 1) or 0)
+        return self.i
+    def reset(self):
+        if self.i: self.i.reset()
+    def mask(self, f): return self._get().mask(f)
 
 # ---------------------------------------------------------------- style
 STYLES = {
@@ -124,7 +172,7 @@ STYLES = {
 }
 def public_styles():
     return [dict(id=k, name=v["name"], desc=v["desc"], kmode=v["kmode"], ky=v["ky"], kcolor="#%02x%02x%02x" % v["kcolor"],
-                 hl="#%02x%02x%02x" % v["cap"]["hl"], accent="#%02x%02x%02x" % v["accent"], upper=v["cap"]["upper"]) for k, v in STYLES.items()]
+                 grade=v["grade"], hl="#%02x%02x%02x" % v["cap"]["hl"], accent="#%02x%02x%02x" % v["accent"], upper=v["cap"]["upper"]) for k, v in STYLES.items()]
 
 # ---------------------------------------------------------------- grafika
 def ease(p): p = min(max(p,0),1); return 1-(1-p)**3
@@ -256,19 +304,49 @@ def draw_caps(img, t, ctx, W, H):
             over(img, spr, (W-spr.shape[1])//2, int(.74*H - spr.shape[0]/2), pop)
             return
 
+_BG = {}
+def hexbgr(h):
+    h = (h or "#000000").lstrip("#"); h = h if len(h) == 6 else "000000"
+    return (int(h[4:6], 16), int(h[2:4], 16), int(h[0:2], 16))
+def make_bg(frame, o, W, H):
+    mode = o.get("bg", "none")
+    if mode == "blur":
+        small = cv2.GaussianBlur(cv2.resize(frame, (max(2, W//6), max(2, H//6))), (0, 0), 3)
+        return cv2.resize(small, (W, H), interpolation=cv2.INTER_LINEAR)
+    if mode == "color":
+        k = ("c", W, H, o.get("bg_color"), o.get("bg_color2"))
+        if k not in _BG:
+            c1 = np.array(hexbgr(o.get("bg_color")), np.float32); c2 = np.array(hexbgr(o.get("bg_color2")), np.float32) if o.get("bg_color2") else c1
+            t = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+            _BG[k] = np.repeat((c1*(1-t) + c2*t).astype(np.uint8), W, axis=1)
+        return _BG[k]
+    if mode == "image" and o.get("bg_image_path"):
+        k = ("i", W, H, o["bg_image_path"])
+        if k not in _BG:
+            im = cv2.imread(o["bg_image_path"])
+            if im is None: return frame
+            sc = max(W/im.shape[1], H/im.shape[0]); im = cv2.resize(im, (int(im.shape[1]*sc)+1, int(im.shape[0]*sc)+1))
+            y, x = (im.shape[0]-H)//2, (im.shape[1]-W)//2; _BG[k] = im[y:y+H, x:x+W].copy()
+        return _BG[k]
+    return frame
+
 def compose(frame, t, ctx):
-    cfg = ctx["cfg"]; H, W = frame.shape[:2]
-    base = grade(frame, cfg)
+    cfg, o, seg = ctx["cfg"], ctx["opts"], ctx["seg"]; H, W = frame.shape[:2]
+    bgmode = o.get("bg", "none")
     act = [k for k in ctx["keys"] if k["t0"] <= t <= k["t1"] + EXIT]
-    out = base
-    if not act: ctx["seg"].reset()
-    elif cfg["kmode"] == "behind":
-        comp = base.copy()
-        for k in act: draw_key(comp, k, t, cfg, W, H)
-        m = ctx["seg"].mask(frame)[..., None]
-        out = (comp.astype(np.float32)*(1-m) + base.astype(np.float32)*m).astype(np.uint8)
+    behind = bool(act) and cfg["kmode"] == "behind"
+    gf = grade(frame, cfg)
+    if bgmode == "none" and not behind:
+        seg.reset(); out = gf
     else:
-        out = base.copy()
+        plate = gf if bgmode == "none" else make_bg(frame, o, W, H)
+        if bgmode in ("blur", "image"): plate = grade(plate, cfg)
+        comp = plate.copy()
+        if behind:
+            for k in act: draw_key(comp, k, t, cfg, W, H)
+        m = seg.mask(frame)[..., None]
+        out = (comp.astype(np.float32)*(1-m) + gf.astype(np.float32)*m).astype(np.uint8)
+    if act and not behind:
         for k in act: draw_key(out, k, t, cfg, W, H)
     if ctx["captions"]: draw_caps(out, t, ctx, W, H)
     return out
@@ -276,12 +354,18 @@ def compose(frame, t, ctx):
 # ---------------------------------------------------------------- os czasu / ctx
 def build_ctx(P, W, H, fps):
     words, opts = P.get("words", []), P.get("opts", {})
-    cfg = STYLES.get(P.get("style"), STYLES["studio"])
+    cfg = dict(STYLES.get(P.get("style"), STYLES["studio"]))
+    if opts.get("ky") not in (None, ""): cfg["ky"] = float(opts["ky"])
+    if opts.get("kplace") in ("behind", "front"): cfg["kmode"] = opts["kplace"]
     dur = float(P.get("dur", 0)); trim = P.get("trim") or [0, dur]
     segs = [[trim[0], trim[1]]]
-    for cw in words:
-        if not cw.get("cut"): continue
-        cs, ce, new = cw["s"], cw["e"], []
+    cuts = [(w["s"], w["e"]) for w in words if w.get("cut")]
+    gap = float(opts.get("gap", 0) or 0)
+    if gap > 0:
+        ws = [w for w in words if not w.get("cut")]
+        cuts += [(a["e"]+.12, b["s"]-.12) for a, b in zip(ws, ws[1:]) if b["s"]-a["e"] > gap and a["e"] >= trim[0] and b["s"] <= trim[1]]
+    for cs, ce in cuts:
+        new = []
         for s, e in segs:
             if ce <= s or cs >= e: new.append([s, e]); continue
             if cs > s: new.append([s, cs])
@@ -308,15 +392,15 @@ def build_ctx(P, W, H, fps):
         elif w["key"]: flush(); grp = [w]
         else: flush(); grp = []
     flush()
-    chunks, cur = [], []
+    chunks, cur, cw_max = [], [], max(1, int(opts.get("cap_words", 3) or 3))
     for w in kept:
-        if cur and (len(cur) >= 3 or w["s"]-cur[-1]["e"] > .45 or re.search(r"[.!?…]$", cur[-1]["w"])): chunks.append(cur); cur = []
+        if cur and (len(cur) >= cw_max or w["s"]-cur[-1]["e"] > .45 or re.search(r"[.!?…]$", cur[-1]["w"])): chunks.append(cur); cur = []
         cur.append(w)
     if cur: chunks.append(cur)
     ch = [dict(words=c, t0=c[0]["s"], t1=c[-1]["e"]+.25) for c in chunks]
     for i in range(len(ch)-1): ch[i]["t1"] = min(ch[i]["t1"], ch[i+1]["t0"])
     return dict(cfg=cfg, segs=out, keys=keys, chunks=ch, capcache={}, captions=opts.get("caption", True),
-                seg=get_seg(opts.get("cutout", "auto")), total=off, kept=kept)
+                seg=LazySeg(opts), opts=opts, total=off, kept=kept)
 
 def read_frames(src, s, n, W, H, fps, z):
     dec = subprocess.Popen(["ffmpeg","-v","error","-ss",f"{s:.4f}","-i",src,"-frames:v",str(n),"-vf",vf_cover(W,H,z,fps),
@@ -369,7 +453,7 @@ def render(P, src, out_path, preview=False, cb=None):
     if cb: cb(1)
     return out_path
 
-def preview_frame(P, src, t_src, W=540, H=960):
+def preview_frame(P, src, t_src, W=540, H=960, mask_view=False):
     P = dict(P); P.setdefault("dur", ffprobe(src)["dur"])
     ctx = build_ctx(P, W, H, 30); segs = ctx["segs"]
     if not segs: raise RuntimeError("Brak materiału.")
@@ -378,5 +462,19 @@ def preview_frame(P, src, t_src, W=540, H=960):
         if s["s"] <= t_src < s["s"]+s["d"]: zi, sg, t_out, ts = i, s, s["off"]+t_src-s["s"], t_src; break
     z = float(P.get("opts", {}).get("punch", 1.06)) if zi % 2 else 1.0
     fr = next(read_frames(src, ts, 1, W, H, 30, z))
-    ok, buf = cv2.imencode(".jpg", compose(fr, t_out, ctx), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    img = cv2.cvtColor((ctx["seg"].mask(fr)*255).astype(np.uint8), cv2.COLOR_GRAY2BGR) if mask_view else compose(fr, t_out, ctx)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
     return buf.tobytes()
+
+def srt(P):
+    P = dict(P); ctx = build_ctx(P, 108, 192, 30)
+    ts = lambda t: "%02d:%02d:%02d,%03d" % (int(t//3600), int(t//60) % 60, int(t) % 60, int(round((t % 1)*1000)) % 1000)
+    return "\n".join(f"{i}\n{ts(c['t0'])} --> {ts(c['t1'])}\n" + " ".join(w["w"] for w in c["words"]) + "\n" for i, c in enumerate(ctx["chunks"], 1))
+
+def peaks(src, per_s=50):
+    raw = subprocess.run(["ffmpeg","-v","error","-i",src,"-vn","-ac","1","-ar","8000","-f","s16le","-"], capture_output=True, creationflags=NOWIN).stdout
+    a = np.abs(np.frombuffer(raw, np.int16).astype(np.float32)) / 32768
+    n = int(len(a)/8000*per_s)
+    if n < 1: return []
+    bs = len(a)//n; p = a[:bs*n].reshape(n, bs).max(1)
+    return [int(min(255, x*255*1.8)) for x in p]

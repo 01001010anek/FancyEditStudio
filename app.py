@@ -26,9 +26,12 @@ def jsave(pid, P):
 def src_of(pid): return os.path.join(pdir(pid), jload(pid)["src"])
 
 def start_job(fn):
-    jid = uuid.uuid4().hex[:10]; jobs[jid] = dict(state="run", p=0.0, msg="", res=None)
+    jid = uuid.uuid4().hex[:10]; jobs[jid] = dict(state="run", p=0.0, msg="", res=None, note="")
+    def cb(p, msg=None):
+        jobs[jid]["p"] = float(p)
+        if msg is not None: jobs[jid]["msg"] = msg
     def w():
-        try: jobs[jid]["res"] = fn(lambda p: jobs[jid].__setitem__("p", float(p))); jobs[jid]["state"] = "done"; jobs[jid]["p"] = 1.0
+        try: jobs[jid]["res"] = fn(cb); jobs[jid]["state"] = "done"; jobs[jid]["p"] = 1.0; jobs[jid]["note"] = engine.seg_note()
         except Exception as e:
             traceback.print_exc(); jobs[jid]["state"] = "error"
             jobs[jid]["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
@@ -75,6 +78,27 @@ def music(pid):
     f = request.files["file"]; n = "music" + (os.path.splitext(f.filename)[1].lower() or ".mp3"); f.save(os.path.join(pdir(pid), n))
     return jsonify(name=n, label=f.filename)
 
+@app.post("/api/bgimage/<pid>")
+def bgimage(pid):
+    f = request.files["file"]; n = "bg" + (os.path.splitext(f.filename)[1].lower() or ".jpg"); f.save(os.path.join(pdir(pid), n))
+    return jsonify(name=n, label=f.filename)
+
+@app.get("/api/peaks/<pid>")
+def peaks(pid):
+    fp = os.path.join(pdir(pid), "peaks.json")
+    if not os.path.exists(fp):
+        with open(fp, "w") as f: json.dump(engine.peaks(os.path.join(pdir(pid), "proxy.mp4")), f)
+    return send_file(fp, mimetype="application/json")
+
+@app.post("/api/srt/<pid>")
+def srt(pid):
+    return Response(engine.srt(request.get_json()), mimetype="text/plain; charset=utf-8")
+
+@app.post("/api/prepare")
+def prepare():
+    m = (request.get_json() or {}).get("model", "small")
+    return jsonify(job=start_job(lambda cb: engine.prepare(m, cb)))
+
 @app.post("/api/transcribe/<pid>")
 def transcribe(pid):
     a = request.get_json() or {}; s = src_of(pid)
@@ -83,12 +107,16 @@ def transcribe(pid):
 def with_music(P, pid):
     o = P.get("opts", {})
     if o.get("music"): o["music_path"] = os.path.join(pdir(pid), o["music"])
+    if o.get("bg_image"): o["bg_image_path"] = os.path.join(pdir(pid), o["bg_image"])
     return P
 
 @app.post("/api/frame/<pid>")
 def frame(pid):
     a = request.get_json()
-    try: return Response(engine.preview_frame(with_music(a["project"], pid), src_of(pid), float(a["t"])), mimetype="image/jpeg")
+    try:
+        r = Response(engine.preview_frame(with_music(a["project"], pid), src_of(pid), float(a["t"]), mask_view=bool(a.get("mask"))), mimetype="image/jpeg")
+        r.headers["X-Seg-Note"] = engine.seg_note().encode("ascii", "ignore").decode() or ""
+        return r
     except Exception as e: return jsonify(error=str(e)), 500
 
 @app.post("/api/render/<pid>")
