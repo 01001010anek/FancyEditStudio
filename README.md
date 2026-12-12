@@ -1,33 +1,30 @@
-# FancyEdit Studio
-Lokalny edytor pionowych wideo (9:16): wycinanie osoby, transkrypcja z edycją tekstu, 5 stylów, timeline.
+# FancyEdit Studio 2.0
+Lokalny edytor wideo (Reels/TikTok/Shorts): wycinanie osoby na całym klipie, zmiana tła i color grading, napisy z transkrypcją,
+wiele klipów z przejściami, szablony motion graphics, marka (logo, kolory, fonty), eksport w wielu formatach.
 
 ## Start
-1. Python 3.10+ i **ffmpeg** w PATH.
-2. Windows: `run.bat` · macOS/Linux: `./run.sh` (pierwszy start tworzy .venv i instaluje pakiety).
-3. Otworzy się okno aplikacji (pywebview) albo karta przeglądarki.
-Pierwsze użycie pobiera modele Whisper i u2net_human_seg (internet). Projekty: `~/FancyEditStudio/projects/`.
+- **.exe (Windows):** `build_exe.bat` albo GitHub Actions (Actions → build-exe → Run workflow → artefakt `FancyEditStudio-win`).
+- **Z kodu:** Python 3.10–3.12 + ffmpeg w PATH → `run.bat` / `./run.sh`.
+- Dane: `%USERPROFILE%\FancyEditStudio\` (projekty, modele, marka, log.txt).
 
-## Użycie
-- Upuść nagranie → **Transkrybuj** (lub „Wklej tekst”, czasy przybliżone).
-- Klik = skok · dwuklik = poprawka · **K** ★ słowo-klucz (wielki napis za osobą; sąsiednie słowa = fraza) · **X** ✂ wytnij z filmu · Del usuń.
-- Timeline: niebieskie uchwyty = trim, Ctrl+kółko = zoom, klik w ruler = przewijanie.
-- „Klatka z efektami” = prawdziwy render klatki. „Szybki podgląd 540p” = cały film w niskiej jakości.
-- Nowy styl = wpis w `STYLES` w `engine.py`.
-- Dźwięk: odszumianie lekkie (domyślne), highpass, kompresor, loudnorm −14 LUFS, muzyka z duckingiem.
+## Pierwsze kroki
+1. **Modele** (góra): pobierz Whisper (transkrypcja) i model wycinania osoby (U²-Net albo Robust Video Matting). Są paski postępu, pauza i wznawianie.
+2. **Importuj** nagranie → pojawia się na osi.
+3. **Osoba** → „Wytnij osobę na całym klipie” (liczy się raz, wynik jest cache’owany).
+4. **Look** → preset, tło (kolor/gradient/obraz/wideo/rozmycie), cień/kontur/światło, korekta kolorów osobno dla osoby i tła, LUT .cube.
+5. **Napisy** → Transkrybuj, popraw tekst, zaznacz słowa-klucze (K), wytnij słowa (X), styl, kolory, omijanie twarzy, strefy bezpieczne, słownik poprawek.
+6. **Grafiki** → pop-upy, lower third, CTA z logo, statystyki, wykresy, tierlista, kroki, plansze tytułowa/końcowa, naklejki; „Reel matura” składa to jednym kliknięciem.
+7. **Eksport** → wybierz formaty (można kilka naraz), zakres, SRT/VTT, okładka. Postęp w **Zadaniach**.
 
-## Ograniczenia v1
-- Brak 3D-kart z referencji (jest karta-szkło, pierścień, plusy).
-- Wejście poziome kadrowane do środka.
-- Maska osoby co 3. klatkę, tylko podczas słów-kluczy; bez `rembg` działa słabszy GrabCut.
+## Skróty
+Spacja – odtwarzanie · S – podziel klip · D – duplikuj · Del – usuń · K/X – słowo-klucz/wytnij · Ctrl+Z / Ctrl+Shift+Z – cofnij/ponów · ←/→ – klatka (Shift = 1 s) · Ctrl+kółko – zoom osi.
 
-## Wersja .exe (Windows)
-- **Lokalnie:** uruchom `build_exe.bat` → `dist\FancyEditStudio\FancyEditStudio.exe` (ffmpeg dołączany automatycznie). Cały folder `dist\FancyEditStudio` można skopiować/spakować; instalacja Pythona nie jest potem potrzebna.
-- **Bez instalowania czegokolwiek:** wrzuć ten folder na GitHub (repo) → zakładka Actions → „build-exe” → Run workflow → pobierz artefakt `FancyEditStudio-win.zip`.
-- Okno wymaga Microsoft Edge WebView2 (jest w Windows 10/11). Log błędów: `%USERPROFILE%\FancyEditStudio\log.txt`.
-- Modele (Whisper, wycinanie osoby) pobierają się przy pierwszym użyciu – wymagany internet.
+## Marka
+Menu **Marka**: paleta (zmiana koloru przekolorowuje szablony używające „kolorów marki”), dowolna liczba logo (SVG z edycją kolorów, PNG/JPG z jednolitym kolorem), własne fonty.
 
-## Nowości (v2)
-- Panel „Tło i osoba”: wycięcie osoby na całym filmie (tło: kolor, gradient, obraz, rozmycie), jakość/krawędź/miękkość maski, „Pokaż maskę”.
-- Presety (Studio, Spotlight, Glass UI, Kinetic, Szybki, Rozmyte tło) = styl + tło + ruch jednym kliknięciem.
-- Auto słowa-klucze (heurystyka), „yyy/eee” do wycięcia, wycinanie ciszy, cofnij/ponów (Ctrl+Z), eksport SRT, fala dźwięku.
-- „Przygotuj modele” pobiera Whisper i model wycinania z góry. Modele: `%USERPROFILE%\FancyEditStudio\models` (naprawa błędu WinError 3).
+## Ograniczenia (uczciwie)
+- Podgląd w oknie to proxy + napisy CSS; pełny wygląd pokazuje „Klatka z efektami” (auto po zatrzymaniu).
+- Brak prawdziwego 3D; „naklejki” i szkło to przybliżenia 2D.
+- Reframe ze śledzeniem osoby wymaga policzonej maski i jest wolniejszy; pędzel poprawek jest względem widoku bez zoomu.
+- Przyspieszenie GPU: wymaga `onnxruntime-directml` (Windows) lub CUDA; domyślnie CPU.
+- Heurystyki (auto słowa-klucze, powtórki, omijanie twarzy) mogą się mylić – zawsze można cofnąć.

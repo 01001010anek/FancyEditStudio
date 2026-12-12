@@ -1,0 +1,246 @@
+/* FancyEdit 2.0 - panele, inspektor, transkrypt, okna dialogowe */
+const ROW=(l,h)=>`<div class="row"><span>${l}</span>${h}</div>`;
+const optH=(opts,val)=>opts.map(o=>{const[a,b]=Array.isArray(o)?o:[o,o];return `<option value="${esc(a)}" ${String(a)===String(val)?"selected":""}>${esc(b)}</option>`}).join("");
+const SELH=(p,opts,val,x="")=>`<select data-path="${p}" ${x}>${optH(opts,val)}</select>`;
+const RNG=(p,a,b,st,val,x="")=>`<input type="range" data-path="${p}" min="${a}" max="${b}" step="${st}" value="${val??a}" ${x}>`;
+const CHK=(p,val,x="")=>`<input type="checkbox" data-path="${p}" ${val?"checked":""} ${x}>`;
+const TXT=(p,val,x="")=>`<input type="text" data-path="${p}" value="${esc(val)}" ${x}>`;
+const NUM=(p,val,x="")=>`<input type="number" step="any" data-path="${p}" value="${val??""}" ${x}>`;
+function COL(p,val,def){val=val||def||"#ffffff";const tok=String(val).startsWith("brand:")?val.slice(6):"",hex=tok?(BRAND.colors[tok]||"#ffffff"):val;
+ return `<span class="sw"><select class="bsel" data-for="${p}" title="Kolor marki"><option value="">własny</option>${Object.keys(BRAND.colors).map(k=>`<option value="${k}" ${k===tok?"selected":""}>${esc(k)}</option>`).join("")}</select><input type="color" data-path="${p}" value="${hex}" ${tok?"disabled":""}></span>`}
+const ACTB=(a,arg,l,cls="")=>`<button class="btn sm ${cls}" data-act="${a}" data-arg="${esc(arg??"")}">${l}</button>`;
+const ST_=()=>INFO.styles.find(s=>s.id===S.style);
+document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(b&&ACT[b.dataset.act])ACT[b.dataset.act](b.dataset.arg,e)});
+$$("[data-m]").forEach(b=>b.onclick=()=>openModal(b.dataset.m));$("#mx").onclick=()=>closeModal();$("#mod").onclick=e=>{if(e.target.id==="mod")closeModal()};
+$("#bu").onclick=undo;$("#br").onclick=redo;$("#bimp").onclick=()=>$("#ffile").click();
+$$("#rtabs button").forEach(b=>b.onclick=()=>{RTAB=b.dataset.r;renderRight()});
+$("#pn").onclick=()=>{const n=prompt("Nazwa projektu",S.name);if(n){snap();S.name=n;$("#pn").textContent=n;touch(false,false)}};
+
+/* ---------- zakladki lewe ---------- */
+const TABS=[["media","Media"],["osoba","Osoba"],["look","Look"],["napisy","Napisy"],["grafiki","Grafiki"],["dzwiek","Dźwięk"]];
+function renderTabs(){$("#tabs").innerHTML=TABS.map(([k,l])=>`<button data-tab="${k}" class="${TAB===k?"on":""}">${l}</button>`).join("");$$("#tabs button").forEach(b=>b.onclick=()=>{TAB=b.dataset.tab;renderTabs();renderPanel()})}
+function renderPanelSoft(){const a=document.activeElement;if(a&&$("#panel").contains(a)&&/INPUT|SELECT|TEXTAREA/.test(a.tagName))return;renderPanel()}
+function renderPanel(){if(!S)return;const p=$("#panel"),st=p.scrollTop;p.innerHTML=({media:pMedia,osoba:pOsoba,look:pLook,napisy:pNapisy,grafiki:pGrafiki,dzwiek:pDzwiek}[TAB])();p.scrollTop=st;if(TAB==="osoba")loadMasks()}
+
+function pMedia(){
+ const items=Object.entries(S.media).map(([k,m])=>`<div class="card"><div class="t"><b title="${esc(m.name)}">${esc(m.name)}</b><span class="mu mono">${m.kind} ${m.dur?m.dur.toFixed(1)+"s":""}</span></div><div class="tb" style="margin:8px 0 0">
+  ${m.kind!=="audio"?ACTB("addclip",k,"Na oś")+ACTB("addbroll",k,"B-roll"):ACTB("addmusic",k,"Jako muzyka")}${m.kind!=="video"?"":ACTB("usebg",k,"Jako tło")}${m.kind==="image"?ACTB("usebg",k,"Jako tło"):""}${ACTB("delmedia",k,"Usuń")}</div></div>`).join("");
+ return `<div id="drop">Upuść pliki (wideo, zdjęcia, muzyka) albo kliknij</div>${items||'<p class="mu">Brak mediów. Zaimportuj nagranie, żeby zacząć.</p>'}<h4>Format projektu</h4>${ROW("Proporcje",SELH("canvas",INFO.canvas,S.canvas,'data-reproxy="1" data-rr="panel"'))}<p class="mu">Zmiana formatu odświeża podglądy.</p>`}
+
+let MASKS={};
+async function loadMasks(){for(const[k]of vmedia())MASKS[k]=await J(`/api/mask/${S.id}/${k}`);if(TAB==="osoba"){const e=$("#mst");if(e)e.innerHTML=maskCards()}}
+function maskCards(){return vmedia().map(([k,m])=>{const mt=MASKS[k]||{},ok=mt.done&&mt.done>=mt.n,j=JOBS.find(j=>j.kind==="mask"&&j.title.endsWith(m.name)&&(j.state==="run"||j.state==="queued"));
+ return `<div class="card"><div class="t"><b title="${esc(m.name)}">${esc(m.name)}</b><span class="mu mono">${j?Math.round(j.p*100)+"%":ok?"gotowa":"brak"}</span></div>${j?`<div class="pbar"><i style="width:${j.p*100}%"></i></div><div class="mu">${esc(j.msg)}</div>`:""}
+  <div class="mu">${ok?`${mt.engine} · ${mt.fps} kl./s`:"Maska liczy się w locie (wolno). Policz raz, a wszystko użyje cache."}</div><div class="tb" style="margin:8px 0 0">${ACTB("mask",k,ok?"Policz ponownie":"Wytnij osobę na całym klipie","pri")}${ok?ACTB("maskdel",k,"Usuń maskę"):""}</div></div>`}).join("")||'<p class="mu">Najpierw dodaj klip wideo.</p>'}
+const BR={on:false,mode:"add",r:.03,range:"frame"};
+function pOsoba(){const mk=S.mask;
+ return `<h4>Silnik</h4>${ROW("Model",SELH("mask.engine",[["auto","Auto (najlepszy pobrany)"],["u2net_human_seg","U²-Net człowiek"],["isnet-general-use","IS-Net"],["rvm","Robust Video Matting"],["grabcut","GrabCut (bez modelu)"]],mk.engine))}
+ ${ROW("Jakość maski",SELH("mask.q",[["fast","Szybka (8 kl./s)"],["good","Dobra (12 kl./s)"],["best","Najlepsza (24 kl./s)"]],mk.q))}
+ ${ROW("Przyspieszenie",SELH("export.accel",[["auto","Auto (GPU jeśli jest)"],["cpu","Tylko CPU"]],S.export?.accel||"auto"))}
+ <p class="mu">Modele pobierzesz w menu Modele. ${ACTB("openmodels","","Otwórz Modele")}</p>
+ <h4>Wycinanie na całym klipie</h4><div id="mst">${maskCards()}</div>${ACTB("maskall","","Wytnij we wszystkich klipach")}
+ <h4>Wygląd maski</h4>${ROW("Krawędź",RNG("mask.edge",-1,1,.05,mk.edge||0))}${ROW("Miękkość",RNG("mask.soft",0,4,.25,mk.soft??1))}<div class="tb">${ACTB("showmask","","Pokaż maskę")}</div>
+ <h4>Poprawki pędzlem</h4>${ROW("Pędzel",CHK("_br",BR.on,'data-local="1"'))}${ROW("Tryb",`<select id="brm"><option value="add" ${BR.mode==="add"?"selected":""}>Dodaj osobę</option><option value="sub" ${BR.mode==="sub"?"selected":""}>Usuń z osoby</option></select>`)}
+ ${ROW("Rozmiar",`<input type="range" id="brr" min="0.01" max="0.12" step="0.005" value="${BR.r}">`)}${ROW("Zakres",`<select id="brg"><option value="frame" ${BR.range==="frame"?"selected":""}>Ta klatka ±0,5 s</option><option value="clip" ${BR.range==="clip"?"selected":""}>Cały klip</option></select>`)}
+ <p class="mu">Maluj po podglądzie (włącz pędzel i „Klatka z efektami”). Poprawki są względem widoku bez zoomu.</p>
+ ${(mk.fixes||[]).map((f,i)=>`<div class="row"><span>${f.mode==="add"?"+":"–"} ${f.t0.toFixed(1)}–${f.t1.toFixed(1)} s</span>${ACTB("fixdel",i,"Usuń")}</div>`).join("")}`}
+function pLook(){const L=S.look||(S.look={}),bg=L.bg||(L.bg={mode:"none"}),pf=L.person||(L.person={}),g=(LK.g==="b"&&L.gb)?"gb":"gp",gv=L[g]||{};
+ const mm=Object.entries(S.media).filter(([k,m])=>m.kind!=="audio");
+ return `<h4>Presety looku</h4><div class="grid">${INFO.looks.map(l=>`<button class="tile" data-act="look" data-arg="${l.id}"><b>${esc(l.name)}</b></button>`).join("")}</div>
+ <h4>Tło</h4><div class="seg">${[["none","Zostaw"],["blur","Rozmyte"],["color","Kolor"],["image","Obraz"],["video","Wideo"]].map(([a,b])=>`<button class="${bg.mode===a?"on":""}" data-act="bgmode" data-arg="${a}">${b}</button>`).join("")}</div>
+ ${bg.mode==="none"?'<p class="mu">Tło bez zmian. Wycięcie osoby działa tylko pod słowa-klucze „za osobą”.</p>':""}
+ ${bg.mode==="color"?ROW("Kolor",COL("look.bg.color",bg.color,"#efeeea"))+ROW("Gradient w dół",CHK("_g",!!bg.color2,'data-local="grad"')+COL("look.bg.color2",bg.color2||"#000000")):""}
+ ${bg.mode==="image"||bg.mode==="video"?ROW("Plik",SELH("look.bg.media",[["","—"],...mm.filter(([k,m])=>m.kind===bg.mode).map(([k,m])=>[k,m.name])],bg.media||""))+'<p class="mu">Zaimportuj plik w zakładce Media.</p>':""}
+ ${bg.mode!=="none"?'<p class="mu">Osoba jest wycinana na całym filmie. Policz maskę raz w zakładce Osoba.</p>':""}
+ <h4>Osoba</h4>${ROW("Cień",RNG("look.person.shadow",0,.8,.05,pf.shadow||0))}${ROW("Kontur",RNG("look.person.outline",0,.02,.001,pf.outline||0))}${ROW("Kolor konturu",COL("look.person.outline_color",pf.outline_color,"#ffffff"))}
+ ${ROW("Światło krawędziowe",RNG("look.person.rim",0,1,.05,pf.rim||0))}${ROW("Kolor światła",COL("look.person.rim_color",pf.rim_color,"#ffffff"))}${ROW("Skala",RNG("look.person.scale",.5,1.5,.01,pf.scale||1))}${ROW("Przesunięcie X",RNG("look.person.dx",-.4,.4,.01,pf.dx||0))}${ROW("Przesunięcie Y",RNG("look.person.dy",-.4,.4,.01,pf.dy||0))}
+ <h4>Korekta kolorów</h4><div class="seg"><button class="${LK.g!=="b"?"on":""}" data-act="gtab" data-arg="p">Osoba</button><button class="${LK.g==="b"?"on":""}" data-act="gtab" data-arg="b">Tło</button></div>
+ ${LK.g==="b"&&!L.gb?'<p class="mu">Tło używa korekty osoby.</p>'+ACTB("gbmake","","Osobna korekta tła"):`
+ ${[["b","Ekspozycja",-60,60,1],["c","Kontrast",.5,1.6,.01],["s","Nasycenie",0,2,.01],["temp","Temperatura",-1,1,.02],["tint","Odcień (zielony↔magenta)",-1,1,.02],["vig","Winieta",0,1,.02],["grain","Ziarno",0,1,.02],["sharp","Ostrość",0,1,.02]].map(([k,l,a,b,s])=>ROW(l,RNG(`look.${g}.${k}`,a,b,s,gv[k]??({c:1,s:1}[k]??0)))).join("")}${ACTB("greset",g,"Resetuj")}`}
+ <h4>LUT (.cube)</h4>${ROW(L.lut?"Wczytany":"Brak",ACTB("lut","","Importuj")+(L.lut?ACTB("lutdel","","Usuń"):""))}<input type="file" id="lutf" accept=".cube" hidden>`}
+const LK={g:"p"};
+function fontSel(p,val){return SELH(p,INFO.fonts.map(f=>[f==="Poppins"?"":f,f]),val||"")}
+function pNapisy(){const c=S.cap||(S.cap={}),k=S.key||(S.key={}),st=ST_(),mid=curMedia();
+ return `<h4>Styl</h4><div class="grid">${INFO.styles.map(s=>`<button class="tile ${s.id===S.style?"on":""}" data-act="style" data-arg="${s.id}"><b>${esc(s.name)}</b><small>${esc(s.desc)}</small></button>`).join("")}</div>
+ <h4>Napisy</h4>${ROW("Włączone",CHK("cap.on",c.on!==false))}${ROW("Słów w linii",RNG("cap.words",1,6,1,c.words||3))}${ROW("Wysokość (od góry)",RNG("cap.y",.08,.92,.01,c.y??.74))}${ROW("Rozmiar",RNG("cap.size",.04,.12,.002,c.size||.072))}
+ ${ROW("Animacja",SELH("cap.anim",[["pop","Pop"],["rise","Wjazd"],["fade","Zanik"],["none","Brak"]],c.anim||"pop"))}${ROW("Font",fontSel("cap.font",c.font))}
+ ${ROW("Kolor",COL("cap.color",c.color,st.color))}${ROW("Podświetlenie",COL("cap.hl",c.hl,st.hl))}${ROW("Obrys",COL("cap.stroke",c.stroke,st.stroke))}
+ ${ROW("Wersaliki",CHK("cap.upper",c.upper??st.upper))}${ROW("Cień",RNG("cap.shadow",0,8,1,c.shadow??3))}${ROW("Strefy bezpieczne",CHK("cap.safe",c.safe!==false))}${ROW("Omijaj twarz",CHK("cap.avoid",!!c.avoid))}${ROW("Limit znaków/s",RNG("cap.cps",8,30,1,c.cps||17))}
+ <p class="mu">„Omijaj twarz” używa maski osoby (policz ją w zakładce Osoba).</p>
+ <h4>Słowa-klucze</h4>${ROW("Położenie",SELH("key.place",[["","Wg stylu"],["behind","Za osobą"],["front","Przed osobą"]],k.place||""))}${ROW("Wysokość",RNG("key.ky",.1,.7,.01,k.ky??st.ky))}${ROW("Rozmiar",RNG("key.size",.05,.4,.01,k.size||st.ksize||.2))}${ROW("Kolor",COL("key.color",k.color,st.kcolor))}${ROW("Akcent",COL("key.accent",k.accent,st.accent))}${ROW("Font",fontSel("key.font",k.font))}
+ <h4>Transkrypcja</h4>${mid?`<p class="mu">Klip: ${esc(S.media[mid].name)}</p>`:'<p class="mu">Dodaj klip wideo na oś.</p>'}${ROW("Model",`<select id="tmodel">${["tiny","base","small","medium"].map(x=>`<option ${x==="small"?"selected":""}>${x}</option>`).join("")}</select>`)}${ROW("Język",`<select id="tlang"><option value="pl">polski</option><option value="en">English</option><option value="auto">auto</option></select>`)}
+ <div class="tb">${ACTB("transcribe","","Transkrybuj","pri")}${ACTB("pastetext","","Wklej tekst")}</div>
+ <h4>Narzędzia</h4><div class="tb">${ACTB("autokeys","","Auto słowa-klucze")}${ACTB("fillers","","Zaznacz „yyy/eee”")}${ACTB("takes","","Wykryj powtórki")}${ACTB("applydict","","Zastosuj słownik")}</div>
+ <h4>Słownik poprawek</h4><textarea id="dict" placeholder="błędnie => poprawnie">${esc(DICT.map(p=>p.join(" => ")).join("\n"))}</textarea><p class="mu">Jedna para na linię. Stosowany automatycznie po transkrypcji.</p>`}
+function pGrafiki(){const cats=[...new Set(INFO.templates.map(t=>t.cat))];
+ return `<h4>Szablony filmów</h4><div class="tb">${ACTB("film","matura","Reel matura")}${ACTB("film","prosty","Prosty reel")}</div><p class="mu">„Reel matura”: look jasnego studia, słowa za głową, napisy wysoko (17% od góry – zmień w Napisach), plansza tytułowa na początku i końcowa z powe.edu.pl.</p>
+ ${cats.map(c=>`<h4>${esc(c)}</h4><div class="grid">${INFO.templates.filter(t=>t.cat===c).map(t=>`<div class="tile" style="cursor:default"><b>${esc(t.name)}</b><div class="tb" style="margin:6px 0 0">${t.full?ACTB("tpl",t.id+"|start","Początek")+ACTB("tpl",t.id+"|end","Koniec"):""}${ACTB("tpl",t.id+"|ov",t.full?"Nakładka":"Dodaj")}</div></div>`).join("")}</div>`).join("")}`}
+function pDzwiek(){const a=S.audio||(S.audio={});
+ return `<h4>Głos</h4>${ROW("Odszumianie",SELH("audio.denoise",[["off","Wyłączone"],["light","Lekkie (domyślne)"],["strong","Mocne"]],a.denoise||"light"))}${ROW("Normalizacja −14 LUFS",CHK("audio.norm",a.norm!==false))}${ROW("Wytnij ciszę > (s, 0=wył.)",RNG("audio.gap",0,1.5,.1,a.gap||0))}
+ <h4>Dźwięki</h4>${ROW("Whoosh/pop przy przejściach",CHK("audio.sfx",a.sfx!==false))}${ROW("Głośność SFX",RNG("audio.sfx_vol",0,1,.05,a.sfx_vol??.5))}
+ <h4>Muzyka</h4>${ROW("Ducking (ściszaj pod głos)",CHK("audio.duck",a.duck!==false))}${(S.music||[]).map((m,i)=>`<div class="card"><div class="t"><b>${esc(S.media[m.media]?.name||"")}</b>${ACTB("mudel",i,"Usuń")}</div>${ROW("Głośność",RNG(`music.${i}.vol`,0,1,.01,m.vol??.18))}${ROW("Start (s)",NUM(`music.${i}.t0`,m.t0||0))}</div>`).join("")||'<p class="mu">Dodaj plik audio w zakładce Media i kliknij „Jako muzyka”.</p>'}`}
+const tnum=(p,val,a,b,s)=>RNG(p,a,b,s,val);
+document.addEventListener("change",e=>{const el=e.target;
+ if(el.dataset?.local==="grad"){snap();S.look.bg.color2=el.checked?"#000000":"";touch();renderPanel()}
+ if(el.id==="brm")BR.mode=el.value;if(el.id==="brg")BR.range=el.value;if(el.dataset?.path==="_br"){BR.on=el.checked;$("#bc").style.pointerEvents=BR.on?"auto":"none";if(BR.on&&FM!=="fx")showFrame("fx")}
+ if(el.id==="lutf"&&el.files[0]){upload(`/api/lut/${S.id}`,el.files[0]).then(()=>{snap();S.look.lut="lut.cube";touch();renderPanel()})}
+ if(el.id==="dict"){DICT=el.value.split("\n").map(l=>l.split("=>").map(x=>x.trim())).filter(p=>p.length===2&&p[0]);J("/api/dict",DICT)}});
+document.addEventListener("input",e=>{if(e.target.id==="brr")BR.r=+e.target.value});
+
+/* ---------- pedzel maski ---------- */
+(()=>{const c=$("#bc");let pts=[],drawing=false;const xy=e=>{const r=c.getBoundingClientRect();return[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]};
+ const paint=()=>{c.width=c.clientWidth;c.height=c.clientHeight;const x=c.getContext("2d");x.clearRect(0,0,c.width,c.height);x.strokeStyle=BR.mode==="add"?"rgba(255,255,255,.8)":"rgba(255,60,60,.8)";x.lineWidth=BR.r*2*c.width;x.lineCap=x.lineJoin="round";x.beginPath();pts.forEach(([a,b],i)=>i?x.lineTo(a*c.width,b*c.height):x.moveTo(a*c.width,b*c.height));if(pts.length===1)x.lineTo(pts[0][0]*c.width+.1,pts[0][1]*c.height);x.stroke()};
+ c.onpointerdown=e=>{if(!BR.on)return;drawing=true;pts=[xy(e)];c.setPointerCapture(e.pointerId);paint()};c.onpointermove=e=>{if(drawing){pts.push(xy(e));paint()}};
+ c.onpointerup=e=>{if(!drawing)return;drawing=false;const cl=clipAt(TL),seg=cl&&segAt(cl,TL);if(!cl||cl.kind!=="video"||!seg){pts=[];paint();return}
+  const k=S.seq[cl.idx],ts=seg.s0+(TL-seg.t0)*cl.sp,m=S.media[k.media];snap();(S.mask.fixes=S.mask.fixes||[]).push({mid:k.media,t0:BR.range==="clip"?0:Math.max(0,ts-.5),t1:BR.range==="clip"?m.dur:ts+.5,mode:BR.mode,pts:pts.map(p=>[+p[0].toFixed(4),+p[1].toFixed(4)]),r:BR.r});pts=[];paint();touch();if(TAB==="osoba")renderPanel();showFrame("fx",true)}})();
+
+/* ---------- akcje ---------- */
+function upload(url,file,fields={}){return new Promise((ok,no)=>{const fd=new FormData();fd.append("file",file);for(const k in fields)fd.append(k,fields[k]);const x=new XMLHttpRequest();x.open("POST",url);x.upload.onprogress=e=>bar(e.loaded/e.total*.9);x.onload=()=>{bar(0);try{ok(JSON.parse(x.responseText))}catch(e){ok({})}};x.onerror=()=>{bar(0);no(new Error("błąd wysyłania"))};x.send(fd)})}
+async function waitJob(jid,fn){for(;;){const j=await J("/api/job/"+jid);fn&&fn(j);if(j.state==="done")return j;if(j.state==="error"||j.state==="canceled")throw new Error(j.msg||j.state);await new Promise(r=>setTimeout(r,700))}}
+async function importFiles(files){for(const f of files){toast("Wysyłam: "+f.name,0);try{const r=await upload(`/api/media/${S.id}`,f);const j=await waitJob(r.job,j=>toast(`${f.name}: ${j.msg||"…"}`,0));S.media[j.res.mid]=j.res.media;const first=!S.seq.length&&j.res.media.kind==="video";
+  if(first){S.seq.push({id:uid(),media:j.res.mid,trim:[0,j.res.media.dur],speed:1,tr:{type:"cut",dur:.4}})}touch();renderAll();refreshPlan(true);toast("Zaimportowano: "+f.name)}catch(e){toast("Błąd importu: "+e.message,12000)}}}
+$("#ffile").onchange=e=>{importFiles([...e.target.files]);e.target.value=""};
+document.addEventListener("dragover",e=>{if(e.target.closest("#drop")){e.preventDefault();$("#drop").classList.add("h")}});document.addEventListener("dragleave",e=>{$("#drop")?.classList.remove("h")});
+document.addEventListener("drop",e=>{if(e.target.closest("#drop")){e.preventDefault();importFiles([...e.dataTransfer.files])}});
+document.addEventListener("click",e=>{if(e.target.closest("#drop"))$("#ffile").click()});
+const ACT={
+ addclip:k=>addClip(k),addbroll:k=>addOverlay({kind:"media",media:k,t0:+TL.toFixed(2),dur:Math.min(S.media[k].dur||3,4)||3,fit:"pip",x:.72,y:.28,w:.44,h:.3,loop:true}),
+ addmusic:k=>{snap();(S.music=S.music||[]).push({media:k,t0:0,vol:.18});touch(true,false);renderPanel();drawTL()},usebg:k=>{snap();S.look.bg={...S.look.bg,mode:S.media[k].kind,media:k};touch();renderPanel()},
+ delmedia:k=>{if(!confirm("Usunąć medium i klipy, które go używają?"))return;snap();delete S.media[k];S.seq=S.seq.filter(c=>c.media!==k);S.over=S.over.filter(o=>o.media!==k);S.music=(S.music||[]).filter(m=>m.media!==k);touch();renderAll()},
+ look:id=>{const l=INFO.looks.find(x=>x.id===id).look;snap();S.look={...JSON.parse(JSON.stringify(l)),lut:S.look.lut};touch();renderPanel()},
+ bgmode:m=>{snap();S.look.bg={...(S.look.bg||{}),mode:m};touch();renderPanel()},gtab:g=>{LK.g=g;renderPanel()},gbmake:()=>{snap();S.look.gb={...(S.look.gp||{})};LK.g="b";touch();renderPanel()},
+ greset:g=>{snap();S.look[g]={};touch();renderPanel()},lut:()=>$("#lutf").click(),lutdel:()=>{snap();S.look.lut=null;touch();renderPanel()},
+ style:id=>{snap();S.style=id;touch();renderPanel()},openmodels:()=>openModal("models"),showmask:()=>showFrame("mask"),
+ fixdel:i=>{snap();S.mask.fixes.splice(+i,1);touch();renderPanel()},mudel:i=>{snap();S.music.splice(+i,1);touch();renderPanel();drawTL()},
+ mask:async k=>{const jid=(await J(`/api/mask/${S.id}/${k}`,{engine:S.mask.engine,q:S.mask.q,pref:S.export?.accel||"auto"})).job;toast("Maska w kolejce (zakładka Zadania).");openModal("jobs");waitJob(jid).then(async j=>{MASKS[k]=await J(`/api/mask/${S.id}/${k}`);if(TAB==="osoba")renderPanel();toast(j.note||"Maska gotowa.",j.note?12000:3000);autoFx()}).catch(e=>toast("Maska: "+e.message,12000))},
+ maskall:()=>vmedia().forEach(([k])=>ACT.mask(k)),maskdel:async k=>{await J(`/api/mask/${S.id}/${k}`,undefined,"DELETE").catch(()=>fetch(`/api/mask/${S.id}/${k}`,{method:"DELETE"}));MASKS[k]={};renderPanel()},
+ transcribe:async()=>{const mid=curMedia();if(!mid)return toast("Dodaj klip wideo na oś.");const m=S.media[mid];if(m.words.length&&!confirm("Nadpisać obecny transkrypt?"))return;
+  toast("Transkrypcja w kolejce…",0);try{const r=await J(`/api/transcribe/${S.id}/${mid}`,{size:$("#tmodel")?.value||"small",lang:$("#tlang")?.value||"pl"});const j=await waitJob(r.job,j=>toast(j.msg||"Transkrypcja…",0));snap();m.words=j.res;wsel.clear();touch();RTAB="tx";renderRight();toast("Gotowe: "+m.words.length+" słów")}catch(e){toast("Błąd transkrypcji: "+e.message,15000)}},
+ pastetext:()=>{const mid=curMedia();if(!mid)return;const t=prompt("Wklej tekst filmu (czasy rozłożone proporcjonalnie – przybliżenie).");if(!t)return;snap();const m=S.media[mid],ws=t.trim().split(/\s+/),tot=ws.reduce((a,w)=>a+w.length+2,0);let c=0;
+  m.words=ws.map(w=>{const d=(w.length+2)/tot*m.dur,o={w,s:+c.toFixed(3),e:+(c+d*.9).toFixed(3),key:false,cut:false};c+=d;return o});touch();renderRight()},
+ autokeys:()=>{const m=S.media[curMedia()];if(!m||!m.words.length)return;snap();let last=-9;const STOP=new Set("oraz które który która jestem jesteś będzie można właśnie jeszcze bardzo dlatego ponieważ także również tylko wszystko kiedy gdzie przez przed między about there their which would could should because really actually".split(" "));
+  m.words.forEach(w=>w.key=false);m.words.forEach(w=>{const c=w.w.toLowerCase().replace(/[^\p{L}\d]/gu,"");if(!w.cut&&c.length>=6&&!STOP.has(c)&&w.s-last>=2.2){w.key=true;last=w.e}});touch();renderRight();toast("Zaznaczono słowa-klucze (heurystyka). Popraw je klawiszem K.",5000)},
+ fillers:()=>{const m=S.media[curMedia()];if(!m)return;snap();let n=0;m.words.forEach(w=>{if(/^(e+|y+|eh+|em+|hm+|mm+|um+|uh+|yhm)[.,!?…]*$/i.test(w.w.trim())){w.cut=true;n++}});if(!n){U.pop();return toast("Nie znalazłem „yyy/eee”.")}touch();renderRight();toast("Wycięto "+n+" wypełniaczy.")},
+ takes:()=>{const m=S.media[curMedia()];if(!m)return;const ws=m.words,sn=[];let cur=[];ws.forEach((w,i)=>{cur.push(i);if(/[.!?…]$/.test(w.w)||(ws[i+1]&&ws[i+1].s-w.e>.8)){sn.push(cur);cur=[]}});if(cur.length)sn.push(cur);
+  const set=a=>new Set(a.map(i=>ws[i].w.toLowerCase().replace(/[^\p{L}\d]/gu,"")));const dice=(a,b)=>{let n=0;a.forEach(x=>b.has(x)&&n++);return 2*n/(a.size+b.size||1)};snap();let n=0;
+  for(let i=0;i<sn.length;i++)for(let j=i+1;j<=Math.min(sn.length-1,i+3);j++)if(sn[i].length>=3&&dice(set(sn[i]),set(sn[j]))>=.7){sn[i].forEach(k=>ws[k].cut=true);n++;break}
+  if(!n){U.pop();return toast("Nie wykryłem powtórzonych podejść.")}touch();renderRight();toast("Wycięto "+n+" wcześniejszych podejść (heurystyka). Cofnij Ctrl+Z, jeśli to pomyłka.",6000)},
+ applydict:async()=>{const m=S.media[curMedia()];if(!m)return;snap();m.words=await J("/api/dict/apply",m.words);touch();renderRight()},
+ tpl:a=>{const[id,where]=a.split("|"),T=INFO.templates.find(t=>t.id===id);if(where==="start")addGfxClip(id,0);else if(where==="end")addGfxClip(id);else addOverlay({kind:"graphic",tpl:id,t0:+TL.toFixed(2),dur:T.dur,p:defaults(T)})},
+ film:kind=>{snap();const L=INFO.looks.find(l=>l.id==="studio").look;if(kind==="matura"){S.look={...JSON.parse(JSON.stringify(L)),lut:null};S.style="studio";S.key={...(S.key||{}),place:"behind"};S.cap={...(S.cap||{}),y:.17,on:true};
+   const lg=BRAND.logos[0]?.id||"";S.seq.unshift({id:uid(),kind:"gfx",tpl:"title",dur:2.5,p:{...defaults(INFO.templates.find(t=>t.id==="title")),title:"Tytuł filmu",logo:lg},tr:{type:"cut",dur:.4}});
+   if(S.seq[1])S.seq[1].tr={type:"fade",dur:.4};S.seq.push({id:uid(),kind:"gfx",tpl:"outro",dur:3,p:{...defaults(INFO.templates.find(t=>t.id==="outro")),url:"powe.edu.pl",logo:lg},tr:{type:"whip",dur:.4}});toast("Reel matura: ustawiono look, napisy (17% od góry), plansze. Policz maskę w zakładce Osoba.",7000)}
+  else{S.look=JSON.parse(JSON.stringify(INFO.looks.find(l=>l.id==="original").look));S.style="clean";toast("Prosty reel.")}touch();renderAll()},
+ tr:()=>{}
+};
+
+/* ---------- prawy panel ---------- */
+let TRM=null;
+function curMedia(){if(TRM&&S.media[TRM])return TRM;const sc=selClip();if(sc&&sc.media&&S.media[sc.media]?.kind==="video")return sc.media;const pc=PLAN&&clipAt(TL);if(pc&&pc.kind==="video")return S.seq[pc.idx].media;const f=S.seq.find(c=>c.media&&S.media[c.media]?.kind==="video");return f?f.media:(vmedia()[0]||[])[0]}
+function src2tl(mid,ts){if(!PLAN)return null;for(const c of PLAN.clips){if(c.kind!=="video"||S.seq[c.idx].media!==mid)continue;for(const s of c.segs)if(s.kind==="vid"&&ts>=s.s0&&ts<s.s1)return s.t0+(ts-s.s0)/c.sp}return null}
+function renderRight(){$$("#rtabs button").forEach(b=>b.classList.toggle("on",b.dataset.r===RTAB));$("#rbody").innerHTML=RTAB==="tx"?rTx():rEl()}
+function rTx(){const mid=curMedia();if(!mid)return '<p class="mu">Brak klipu wideo. Zaimportuj nagranie.</p>';const m=S.media[mid],vm=vmedia();
+ return `${vm.length>1?`<div class="tb"><select id="trm">${vm.map(([k,x])=>`<option value="${k}" ${k===mid?"selected":""}>${esc(x.name)}</option>`).join("")}</select></div>`:""}
+ <div class="tb">${ACTB("transcribe","","Transkrybuj","pri")}${ACTB("pastetext","","Wklej tekst")}${ACTB("autokeys","","Auto ★")}${ACTB("fillers","","yyy/eee")}${ACTB("takes","","Powtórki")}</div>
+ <div class="tb"><button class="btn sm" data-wa="key">Klucz</button><button class="btn sm" data-wa="cut">Wytnij</button><button class="btn sm" data-wa="merge">Scal</button><button class="btn sm" data-wa="del">Usuń</button></div>
+ <div id="words">${m.words.length?m.words.map((w,i)=>`<span class="w${w.key?" key":""}${w.cut?" cut":""}${wsel.has(i)?" sel":""}${src2tl(mid,(w.s+w.e)/2)==null&&!w.cut?" out":""}" data-i="${i}" data-m="${mid}">${esc(w.w)}</span> `).join(""):'<span class="mu">Brak transkryptu. Kliknij „Transkrybuj” (najpierw pobierz model w menu Modele) albo „Wklej tekst”.</span>'}</div>
+ <div class="mu" style="margin-top:8px">klik = skocz · shift = zakres · dwuklik = popraw · K klucz · X wytnij · Del usuń</div>`}
+document.addEventListener("change",e=>{if(e.target.id==="trm"){TRM=e.target.value;renderRight()}});
+document.addEventListener("click",e=>{const b=e.target.closest("[data-wa]");if(b)return wordAct(b.dataset.wa);const w=e.target.closest(".w");if(!w)return;
+ const i=+w.dataset.i,mid=w.dataset.m,m=S.media[mid];if(e.shiftKey&&anchor!=null){wsel=new Set();for(let k=Math.min(anchor,i);k<=Math.max(anchor,i);k++)wsel.add(k)}else if(e.ctrlKey||e.metaKey){wsel.has(i)?wsel.delete(i):wsel.add(i);anchor=i}else{wsel=new Set([i]);anchor=i}
+ const t=src2tl(mid,(m.words[i].s+m.words[i].e)/2);if(t!=null&&!e.shiftKey)seek(t);renderRight()});
+document.addEventListener("dblclick",e=>{const el=e.target.closest(".w");if(!el)return;const i=+el.dataset.i,m=S.media[el.dataset.m];el.contentEditable=true;el.focus();document.getSelection().selectAllChildren(el);
+ const done=()=>{el.contentEditable=false;const t=el.textContent.trim();if(t===m.words[i]?.w)return;snap();if(!t)m.words.splice(i,1);else m.words[i].w=t;wsel.clear();touch();renderRight()};el.onblur=done;el.onkeydown=ev=>{if(ev.key==="Enter"){ev.preventDefault();el.blur()}ev.stopPropagation()}});
+function wordAct(a){const mid=curMedia();if(!mid||!wsel.size)return;const W=S.media[mid].words,ix=[...wsel].sort((x,y)=>x-y);snap();
+ if(a==="key"||a==="cut"){const on=!ix.every(i=>W[i][a]);ix.forEach(i=>W[i][a]=on)}
+ else if(a==="del"){S.media[mid].words=W.filter((_,i)=>!wsel.has(i));wsel.clear()}
+ else if(a==="merge"&&ix.length>1){const f=W[ix[0]];f.w=ix.map(i=>W[i].w).join(" ");f.e=W[ix.at(-1)].e;f.key=ix.some(i=>W[i].key);f.cut=false;S.media[mid].words=W.filter((_,i)=>!ix.slice(1).includes(i));wsel=new Set([ix[0]])}
+ touch();renderRight()}
+
+function paramForm(T,base){return T.params.map(q=>{const p=base+q.k,val=getPath(S,p)??q.default;
+ if(q.type==="area")return `<div class="mu" style="margin-top:6px">${esc(q.label)}</div><textarea data-path="${p}" data-plan="0">${esc(val)}</textarea>`;
+ let h="";if(q.type==="text")h=TXT(p,val);else if(q.type==="color")h=COL(p,val,q.default);else if(q.type==="num")h=RNG(p,q.min??0,q.max??100,q.step??1,val);else if(q.type==="sel")h=SELH(p,q.opts,val);else if(q.type==="bool")h=CHK(p,val);
+ else if(q.type==="logo")h=SELH(p,[["","—"],...BRAND.logos.map(l=>[l.id,l.label])],val);
+ return ROW(q.label,h)}).join("")}
+function rEl(){
+ if(!SEL)return '<p class="mu">Zaznacz klip, nakładkę albo muzykę na osi czasu.</p>';
+ const acts=`<div class="tb" style="margin-top:12px">${ACTB("split","","Podziel (S)")}${ACTB("dup","","Duplikuj (D)")}${ACTB("del","","Usuń","")}</div>`;
+ if(SEL.t==="clip"){const i=S.seq.findIndex(c=>c.id===SEL.id);if(i<0)return"";const c=S.seq[i],b=`seq.${i}.`,pc=PLAN?.clips.find(x=>x.idx===i);
+  const tr=i>0?`<h4>Przejście z poprzedniego</h4>${ROW("Typ",SELH(b+"tr.type",INFO.transitions,c.tr?.type||"cut"))}${ROW("Czas (s)",RNG(b+"tr.dur",.1,1.2,.05,c.tr?.dur||.4))}`:"";
+  const mv=`<div class="tb">${ACTB("mvl",i,"← Wcześniej")}${ACTB("mvr",i,"Później →")}</div>`;
+  if(c.kind==="gfx"){const T=INFO.templates.find(t=>t.id===c.tpl);return `<h4>Plansza: ${esc(T.name)}</h4>${ROW("Czas (s)",RNG(b+"dur",.5,15,.1,c.dur))}${paramForm(T,b+"p.")}${tr}${mv}${acts}`}
+  const m=S.media[c.media];if(m.kind==="image")return `<h4>Obraz: ${esc(m.name)}</h4>${ROW("Czas (s)",RNG(b+"dur",.5,15,.1,c.dur||3))}${tr}${mv}${acts}`;
+  const rf=c.reframe||{};
+  return `<h4>${esc(m.name)}</h4>${ROW("Prędkość",NUM(b+"speed",c.speed||1,'min="0.25" max="4" step="0.05"'))}${ROW("Głośność",RNG(b+"vol",0,2,.05,c.vol??1))}${ROW("Wycisz",CHK(b+"mute",c.mute))}
+  ${ROW("Początek (s)",NUM(b+"trim.0",(c.trim||[0,m.dur])[0]))}${ROW("Koniec (s)",NUM(b+"trim.1",(c.trim||[0,m.dur])[1]))}
+  <h4>Ruch i kadr</h4>${ROW("Punch-in (nadpisz)",RNG(b+"punch",1,1.3,.01,c.punch||S.motion?.punch||1.06))}${ROW("Reframe",SELH(b+"reframe.mode",[["center","Środek"],["offset","Ręczny"],["track","Śledzenie osoby"]],rf.mode||"center"))}${ROW("Pozycja X",RNG(b+"reframe.x",0,1,.01,rf.x??.5))}
+  <p class="mu">Śledzenie osoby wymaga policzonej maski i jest wolniejsze. Dla wideo pionowego reframe nic nie zmienia.</p>
+  <div class="tb">${ACTB("zoomkf","","+ Zoom w kursorze")}${ACTB("freeze","","Zatrzymaj klatkę (1 s)")}</div>${(c.zoom||[]).map((z,k)=>ROW(`Zoom @ ${z.t.toFixed(1)} s`,RNG(b+`zoom.${k}.z`,1,2,.02,z.z)+ACTB("zoomdel",i+"|"+k,"×"))).join("")}${(c.freezes||[]).map((z,k)=>ROW(`Klatka @ ${z.t.toFixed(1)} s`,NUM(b+`freezes.${k}.dur`,z.dur)+ACTB("frzdel",i+"|"+k,"×"))).join("")}${tr}${mv}${acts}`}
+ if(SEL.t==="ov"){const i=S.over.findIndex(o=>o.id===SEL.id);if(i<0)return"";const o=S.over[i],b=`over.${i}.`;
+  const head=`${ROW("Start (s)",NUM(b+"t0",o.t0,'min="0" step="0.1"'))}${ROW("Czas (s)",NUM(b+"dur",o.dur,'min="0.3" step="0.1"'))}`;
+  if(o.kind==="graphic"){const T=INFO.templates.find(t=>t.id===o.tpl);return `<h4>${esc(T.name)}</h4>${head}${paramForm(T,b+"p.")}${acts}`}
+  const mm=Object.entries(S.media).filter(([k,m])=>m.kind!=="audio");
+  return `<h4>B-roll / obraz</h4>${head}${ROW("Plik",SELH(b+"media",mm.map(([k,m])=>[k,m.name]),o.media))}${ROW("Układ",SELH(b+"fit",[["pip","Okienko"],["cover","Pełny ekran"]],o.fit||"pip"))}${o.fit==="cover"?"":ROW("X",RNG(b+"x",0,1,.01,o.x??.5))+ROW("Y",RNG(b+"y",0,1,.01,o.y??.3))+ROW("Szerokość",RNG(b+"w",.1,1,.01,o.w??.5))+ROW("Wysokość",RNG(b+"h",.1,1,.01,o.h??.3))}${ROW("Zapętlaj",CHK(b+"loop",o.loop!==false))}${ROW("Od (s) w pliku",NUM(b+"src_in",o.src_in||0))}${acts}`}
+ if(SEL.t==="mu"){const i=SEL.id,m=S.music[i];if(!m)return"";return `<h4>Muzyka: ${esc(S.media[m.media]?.name||"")}</h4>${ROW("Start (s)",NUM(`music.${i}.t0`,m.t0||0))}${ROW("Głośność",RNG(`music.${i}.vol`,0,1,.01,m.vol??.18))}${acts}`}
+ return""}
+Object.assign(ACT,{split:()=>splitAt(),dup:()=>dupSel(),del:()=>delSel(),
+ mvl:i=>{i=+i;if(i>0){snap();[S.seq[i-1],S.seq[i]]=[S.seq[i],S.seq[i-1]];touch();renderRight()}},mvr:i=>{i=+i;if(i<S.seq.length-1){snap();[S.seq[i+1],S.seq[i]]=[S.seq[i],S.seq[i+1]];touch();renderRight()}},
+ zoomkf:()=>{const c=selClip(),pc=PLAN.clips.find(x=>S.seq[x.idx]===c);if(!c||!pc)return;snap();(c.zoom=c.zoom||[]).push({t:+Math.max(0,TL-pc.t0).toFixed(2),z:1.2});touch();renderRight()},
+ zoomdel:a=>{const[i,k]=a.split("|");snap();S.seq[+i].zoom.splice(+k,1);touch();renderRight()},
+ freeze:()=>{const c=selClip(),pc=PLAN.clips.find(x=>S.seq[x.idx]===c);if(!c||!pc)return;const sg=segAt(pc,TL);if(!sg||sg.kind!=="vid")return toast("Ustaw kursor na klipie.");snap();(c.freezes=c.freezes||[]).push({t:+(sg.s0+(TL-sg.t0)*pc.sp).toFixed(3),dur:1});touch();renderRight()},
+ frzdel:a=>{const[i,k]=a.split("|");snap();S.seq[+i].freezes.splice(+k,1);touch();renderRight()}});
+const reproxy=async()=>{setCanvas();toast("Odświeżam podglądy…",0);try{const r=await J("/api/reproxy/"+S.id,S);await waitJob(r.job);v.dataset.u="";place(TL);toast("Gotowe")}catch(e){toast("Błąd: "+e.message,9000)}};
+
+/* ---------- okna dialogowe ---------- */
+let MOD=null,modT=null;
+function openModal(n){MOD=n;$("#mod").classList.add("on");$("#mb").innerHTML='<p class="mu">Ładuję…</p>';$("#mt").textContent={proj:"Projekty",jobs:"Zadania",models:"Modele",brand:"Marka",exp:"Eksport"}[n];renderModal();clearInterval(modT);if(n==="models"||n==="jobs")modT=setInterval(renderModal,900)}
+function closeModal(){MOD=null;$("#mod").classList.remove("on");clearInterval(modT)}
+async function renderModal(){const b=$("#mb");if(MOD==="models"){const ms=await J("/api/models");if(MOD!=="models")return;const mb=x=>(x/1048576).toFixed(x>1e8?0:1);let g="";
+  for(const m of ms){if(m.group!==g){g=m.group;b.insertAdjacentHTML("beforeend","")}}
+  const groups=[...new Set(ms.map(m=>m.group))];b.innerHTML=`<p class="mu">Folder modeli: ${esc(INFO.models_dir)}. Modele pobierane są z internetu (GitHub, Hugging Face). Można wstrzymać i wznowić.</p>`+groups.map(gr=>`<h4>${gr}</h4>`+ms.filter(m=>m.group===gr).map(m=>{const total=m.total||m.approx*1048576,pr=m.state==="ready"?1:m.done/total;
+   return `<div class="card"><div class="t"><b>${esc(m.name)}</b><span class="mu mono">${m.state==="ready"?"gotowy":m.state==="downloading"?`${mb(m.done)} / ${mb(total)} MB · ${(m.speed/1048576).toFixed(1)} MB/s · ETA ${m.speed>0?Math.round((total-m.done)/m.speed):"…"} s`:m.state==="paused"?`wstrzymany ${mb(m.done)} MB`:m.state==="error"?"błąd":"~"+m.approx+" MB"}</span></div><div class="mu">${esc(m.note)}${m.err?" · "+esc(m.err):""}</div>
+   ${m.state!=="none"||m.done?`<div class="pbar"><i style="width:${Math.min(100,pr*100)}%"></i></div>`:""}<div class="tb" style="margin:8px 0 0">${m.state==="none"||m.state==="error"?ACTB("mdl",m.id+"|download",m.done?"Wznów":"Pobierz","pri"):""}${m.state==="paused"?ACTB("mdl",m.id+"|download","Wznów","pri"):""}${m.state==="downloading"?ACTB("mdl",m.id+"|pause","Pauza"):""}${m.state==="downloading"||m.state==="paused"?ACTB("mdl",m.id+"|cancel","Anuluj"):""}${m.state==="ready"?ACTB("mdl",m.id+"|delete","Usuń"):""}</div></div>`}).join("")).join("")}
+ else if(MOD==="jobs"){JOBS=await J("/api/jobs");b.innerHTML=JOBS.length?JOBS.map(j=>`<div class="card"><div class="t"><b>${esc(j.title)}</b><span class="mu mono">${{queued:"w kolejce",run:Math.round(j.p*100)+"%",done:"gotowe",error:"błąd",canceled:"anulowane"}[j.state]}</span></div>${j.state==="run"||j.state==="queued"?`<div class="pbar"><i style="width:${j.p*100}%"></i></div>`:""}<div class="mu">${esc(j.msg)}${j.note?" · "+esc(j.note):""}</div>
+   <div class="tb" style="margin:8px 0 0">${j.state==="run"||j.state==="queued"?ACTB("jcancel",j.id,"Anuluj"):""}${j.state==="done"&&j.res&&j.res.name?`<a class="btn sm pri" href="/api/download/${S.id}/${encodeURIComponent(j.res.name)}">Pobierz ${esc(j.res.name)}</a>`:""}</div></div>`).join(""):'<p class="mu">Brak zadań.</p>'}
+ else if(MOD==="proj"){const ps=await J("/api/projects");b.innerHTML=`<div class="row"><span>Nowy projekt</span><span class="sw">${`<input type="text" id="npn" placeholder="Nazwa">`}<select id="npc">${INFO.canvas.map(c=>`<option>${c}</option>`).join("")}</select>${ACTB("newp","","Utwórz","pri")}</span></div><h4>Twoje projekty</h4>${ps.map(p=>`<div class="card"><div class="t"><b>${esc(p.name)}</b><span class="mu">${p.clips} klipów</span></div><div class="tb" style="margin:8px 0 0">${ACTB("openp",p.id,"Otwórz","pri")}${ACTB("delp",p.id,"Usuń")}</div></div>`).join("")||'<p class="mu">Brak projektów.</p>'}`}
+ else if(MOD==="brand")renderBrand();else if(MOD==="exp")renderExport()}
+Object.assign(ACT,{mdl:a=>{const[id,ac]=a.split("|");J(`/api/models/${id}/${ac}`,{}).then(renderModal)},jcancel:id=>J(`/api/job/${id}/cancel`,{}),
+ newp:async()=>{await newProject($("#npn").value,$("#npc").value);closeModal()},openp:async id=>{await load(id);closeModal()},delp:async id=>{if(!confirm("Usunąć projekt?"))return;await fetch("/api/project/"+id,{method:"DELETE"});if(id===S.id)await newProject();renderModal()}});
+async function pollJobs(){try{JOBS=await J("/api/jobs");const n=JOBS.filter(j=>j.state==="run"||j.state==="queued").length;$("#jb").textContent=n;if(TAB==="osoba"&&n&&!document.activeElement?.closest("#panel"))$("#mst")&&($("#mst").innerHTML=maskCards())}catch(e){}setTimeout(pollJobs,1200)}
+
+/* ---------- marka ---------- */
+let brT=null;function saveBrand(){clearTimeout(brT);brT=setTimeout(()=>J("/api/brand",BRAND),400)}
+function svgColors(s){return [...new Set((s.match(/#[0-9a-fA-F]{6}\b/g)||[]).map(x=>x.toLowerCase()))].slice(0,12)}
+async function rasterSvg(svg){return new Promise((ok,no)=>{const vb=svg.match(/viewBox="([\d.\s-]+)"/),dim=vb?vb[1].trim().split(/\s+/).map(Number):[0,0,300,150],w=1024,h=Math.round(w*dim[3]/dim[2])||512;
+ const im=new Image();im.onload=()=>{const c=document.createElement("canvas");c.width=w;c.height=h;c.getContext("2d").drawImage(im,0,0,w,h);c.toBlob(b=>ok(b),"image/png")};im.onerror=()=>no(new Error("nie udało się wczytać SVG"));
+ im.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg.replace(/<svg([^>]*?)>/,(m,a)=>/ width=/.test(a)?m:`<svg${a} width="${w}" height="${h}">`))})}
+function renderBrand(){const c=BRAND.colors;$("#mb").innerHTML=`<h4>Paleta marki</h4><p class="mu">Szablony i napisy mogą używać tych kolorów. Zmiana tutaj przekoloruje wszystko, co ich używa.</p>
+ ${Object.keys(c).map(k=>`<div class="row"><span>${esc(k)}</span><span class="sw"><input type="color" data-bc="${k}" value="${c[k]}">${["primary","secondary","accent","text","bg"].includes(k)?"":ACTB("bcdel",k,"×")}</span></div>`).join("")}<div class="tb">${ACTB("bcadd","","+ Dodaj kolor")}</div>
+ <h4>Logo</h4><p class="mu">Wgraj dowolną liczbę projektów logo (SVG, PNG, JPG, WebP). Dla SVG możesz zmieniać kolory, dla pozostałych ustawić jednolity kolor.</p><div class="tb"><button class="btn sm pri" id="lgadd">Dodaj logo…</button></div><input type="file" id="lgf" accept=".svg,.png,.jpg,.jpeg,.webp" multiple hidden>
+ ${BRAND.logos.map((l,i)=>`<div class="card"><div class="t"><span class="sw"><img class="logo" src="/api/brand/file/${l.file}?t=${l._t||0}"><input type="text" data-lb="${i}" value="${esc(l.label)}"></span>${ACTB("lgdel",i,"Usuń")}</div>
+  ${ROW("Jednolity kolor",`<span class="sw"><input type="checkbox" data-lt="${i}" ${l.tint?"checked":""}><input type="color" data-ltc="${i}" value="${l.tint||"#ffffff"}"></span>`)}
+  ${l.svg?`<div class="mu">Kolory SVG:</div><div class="sw" style="flex-wrap:wrap;margin-top:6px">${svgColors(l.svg).map(cc=>`<input type="color" data-sc="${i}|${cc}" value="${cc}">`).join("")}</div>`:""}</div>`).join("")}
+ <h4>Fonty</h4><p class="mu">${INFO.fonts.map(esc).join(", ")}</p><div class="tb"><button class="btn sm" id="fnadd">Dodaj font (.ttf/.otf)…</button></div><input type="file" id="fnf" accept=".ttf,.otf" hidden>`}
+Object.assign(ACT,{bcdel:k=>{delete BRAND.colors[k];saveBrand();renderBrand()},bcadd:()=>{const n=prompt("Nazwa koloru (np. niebieski)");if(n){BRAND.colors[n.trim()]="#ffffff";saveBrand();renderBrand()}},lgdel:async i=>{BRAND.logos.splice(+i,1);saveBrand();renderBrand()}});
+document.addEventListener("click",e=>{if(e.target.id==="lgadd")$("#lgf").click();if(e.target.id==="fnadd")$("#fnf").click()});
+document.addEventListener("change",async e=>{const el=e.target;
+ if(el.dataset?.bc){BRAND.colors[el.dataset.bc]=el.value;saveBrand();touch(false,true);renderPanel()}
+ if(el.dataset?.lb!=null){BRAND.logos[+el.dataset.lb].label=el.value;saveBrand()}
+ if(el.dataset?.lt!=null||el.dataset?.ltc!=null){const i=+(el.dataset.lt??el.dataset.ltc),l=BRAND.logos[i],on=document.querySelector(`[data-lt="${i}"]`).checked;l.tint=on?document.querySelector(`[data-ltc="${i}"]`).value:"";saveBrand();touch(false,true)}
+ if(el.dataset?.sc){const[i,from]=el.dataset.sc.split("|"),l=BRAND.logos[+i];l.svg=l.svg.split(from).join(el.value);try{const b=await rasterSvg(l.svg);await upload("/api/brand/logo/"+l.id,b);BRAND=await J("/api/brand");BRAND.logos[+i]._t=Date.now();saveBrand();renderBrand();touch(false,true)}catch(err){toast("SVG: "+err.message,8000)}}
+ if(el.id==="lgf"){for(const f of el.files){try{if(/svg/i.test(f.type)||/\.svg$/i.test(f.name)){const svg=await f.text(),b=await rasterSvg(svg);BRAND=await upload("/api/brand/logo",b,{svg,label:f.name.replace(/\.svg$/i,"")})}else BRAND=await upload("/api/brand/logo",f,{label:f.name.replace(/\.[^.]+$/,"")})}catch(err){toast("Logo: "+err.message,8000)}}el.value="";renderBrand()}
+ if(el.id==="fnf"&&el.files[0]){await upload("/api/brand/font",el.files[0]);INFO=await J("/api/info");el.value="";renderBrand()}});
+
+/* ---------- eksport ---------- */
+const EXS={sel:new Set(["reels"]),a:"",b:""};
+function renderExport(){$("#mb").innerHTML=`<h4>Formaty eksportu</h4>${INFO.exports.map(x=>ROW(esc(x.name),`<input type="checkbox" data-ex="${x.id}" ${EXS.sel.has(x.id)?"checked":""}>`)).join("")}
+ <h4>Zakres (opcjonalnie)</h4>${ROW("Od (s)",`<input type="number" step="0.1" id="exa" value="${EXS.a}" placeholder="0">`)}${ROW("Do (s)",`<input type="number" step="0.1" id="exb" value="${EXS.b}" placeholder="${PLAN.total.toFixed(1)}">`)}<div class="tb">${ACTB("exin","","Ustaw „od” z kursora")}${ACTB("exout","","Ustaw „do” z kursora")}</div>
+ <div class="tb" style="margin-top:12px">${ACTB("exgo","","Eksportuj MP4","pri")}${ACTB("exprev","","Podgląd 540p")}</div>
+ <h4>Dodatki</h4><div class="tb">${ACTB("exsrt","srt","Napisy SRT")}${ACTB("exsrt","vtt","Napisy VTT")}${ACTB("excover","","Okładka PNG z kursora")}</div><p class="mu">Czas eksportu zależy od długości, rozdzielczości i policzonej maski. Postęp zobaczysz w Zadaniach.</p>`}
+document.addEventListener("change",e=>{const el=e.target;if(el.dataset?.ex){el.checked?EXS.sel.add(el.dataset.ex):EXS.sel.delete(el.dataset.ex)}if(el.id==="exa")EXS.a=el.value;if(el.id==="exb")EXS.b=el.value});
+const exRange=()=>EXS.a!==""||EXS.b!==""?[+(EXS.a||0),+(EXS.b||PLAN.total)]:null;
+Object.assign(ACT,{exin:()=>{EXS.a=TL.toFixed(1);renderExport()},exout:()=>{EXS.b=TL.toFixed(1);renderExport()},
+ exgo:async()=>{if(!EXS.sel.size)return toast("Wybierz format.");await J("/api/project/"+S.id,S);const r=await J("/api/render/"+S.id,{project:S,presets:[...EXS.sel],range:exRange()});toast("Eksport w kolejce.");openModal("jobs")},
+ exprev:async()=>{await J("/api/project/"+S.id,S);await J("/api/render/"+S.id,{project:S,preview:true,presets:["reels"],range:exRange()});openModal("jobs")},
+ exsrt:async f=>{const t=await(await fetch(`/api/srt/${S.id}?fmt=${f}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(S)})).text();const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"text/plain"}));a.download=S.name+"."+f;a.click()},
+ excover:async()=>{const r=await fetch(`/api/cover/${S.id}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({project:S,t:TL})});const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());a.download=S.name+"_okladka.png";a.click()}});

@@ -1,151 +1,209 @@
-"""FancyEdit Studio - lokalny serwer + okno aplikacji."""
-import os, sys, json, uuid, threading, shutil, socket, traceback, webbrowser, time
-from flask import Flask, request, jsonify, send_file, send_from_directory, abort, Response
-import engine
-
+"""FancyEdit Studio 2.0 - serwer lokalny + okno aplikacji."""
+import os, sys, json, uuid, threading, queue, shutil, socket, traceback, webbrowser, time, io
 FROZEN = getattr(sys, "frozen", False)
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 EXE_DIR = os.path.dirname(sys.executable) if FROZEN else HERE
 os.environ["PATH"] = EXE_DIR + os.pathsep + os.path.join(EXE_DIR, "ffmpeg") + os.pathsep + os.environ.get("PATH", "")
-if FROZEN:  # tryb --windowed: brak konsoli, loguj do pliku
-    os.makedirs(os.path.join(os.path.expanduser("~"), "FancyEditStudio"), exist_ok=True)
-    sys.stdout = sys.stderr = open(os.path.join(os.path.expanduser("~"), "FancyEditStudio", "log.txt"), "a", encoding="utf-8")
-ROOT = os.path.join(os.path.expanduser("~"), "FancyEditStudio"); PROJ = os.path.join(ROOT, "projects")
-os.makedirs(PROJ, exist_ok=True)
-app = Flask(__name__, static_folder=os.path.join(HERE, "static"), static_url_path="/static")
-jobs = {}
+USER = os.path.join(os.path.expanduser("~"), "FancyEditStudio"); os.makedirs(USER, exist_ok=True)
+if FROZEN: sys.stdout = sys.stderr = open(os.path.join(USER, "log.txt"), "a", encoding="utf-8")
+from flask import Flask, request, jsonify, send_file, send_from_directory, abort, Response
+import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl
 
+PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.0"
+app = Flask(__name__, static_folder=os.path.join(HERE, "static"), static_url_path="/static")
 def pdir(pid):
     d = os.path.join(PROJ, os.path.basename(pid))
     if not os.path.isdir(d): abort(404)
     return d
-def jload(pid):
-    with open(os.path.join(pdir(pid), "project.json"), encoding="utf-8") as f: return json.load(f)
-def jsave(pid, P):
-    with open(os.path.join(pdir(pid), "project.json"), "w", encoding="utf-8") as f: json.dump(P, f, ensure_ascii=False, indent=1)
-def src_of(pid): return os.path.join(pdir(pid), jload(pid)["src"])
+def jload(pid): return json.load(open(os.path.join(pdir(pid), "project.json"), encoding="utf-8"))
+def jsave(pid, P): json.dump(P, open(os.path.join(pdir(pid), "project.json"), "w", encoding="utf-8"), ensure_ascii=False)
+def P_of(a, pid): return a.get("project") or jload(pid)
 
-def start_job(fn):
-    jid = uuid.uuid4().hex[:10]; jobs[jid] = dict(state="run", p=0.0, msg="", res=None, note="")
-    def cb(p, msg=None):
-        jobs[jid]["p"] = float(p)
-        if msg is not None: jobs[jid]["msg"] = msg
-    def w():
-        try: jobs[jid]["res"] = fn(cb); jobs[jid]["state"] = "done"; jobs[jid]["p"] = 1.0; jobs[jid]["note"] = engine.seg_note()
+# ------------------------------------------------------------------ kolejka zadan
+JOBS, Q = {}, queue.Queue()
+def submit(kind, title, fn):
+    jid = uuid.uuid4().hex[:10]; JOBS[jid] = dict(id=jid, kind=kind, title=title, state="queued", p=0.0, msg="", res=None, note="", cancel=False, t=time.time()); Q.put((jid, fn)); return jid
+def worker():
+    while True:
+        jid, fn = Q.get(); j = JOBS[jid]
+        if j["cancel"]: j["state"] = "canceled"; continue
+        j["state"] = "run"
+        def cb(p, msg=None):
+            j["p"] = float(p)
+            if msg is not None: j["msg"] = msg
+        try: j["res"] = fn(cb, lambda: j["cancel"]); j["state"] = "done"; j["p"] = 1.0; j["note"] = fe_seg.eng_note("auto") if j["kind"] in ("render", "mask") else ""
         except Exception as e:
-            traceback.print_exc(); jobs[jid]["state"] = "error"
-            jobs[jid]["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
-    threading.Thread(target=w, daemon=True).start(); return jid
+            traceback.print_exc(); j["state"] = "canceled" if j["cancel"] else "error"
+            j["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
+threading.Thread(target=worker, daemon=True).start()
+@app.get("/api/jobs")
+def jobs(): return jsonify(sorted(JOBS.values(), key=lambda j: -j["t"])[:40])
+@app.get("/api/job/<jid>")
+def job(jid): return jsonify(JOBS.get(jid) or dict(state="error", msg="brak zadania"))
+@app.post("/api/job/<jid>/cancel")
+def jcancel(jid):
+    if jid in JOBS: JOBS[jid]["cancel"] = True
+    return jsonify(ok=True)
 
+# ------------------------------------------------------------------ strona / info
 @app.get("/")
 def index(): return send_from_directory(os.path.join(HERE, "static"), "index.html")
 @app.get("/assets/<path:n>")
 def assets(n): return send_from_directory(os.path.join(HERE, "assets"), n)
-
 @app.get("/api/info")
 def info():
-    return jsonify(ffmpeg=bool(shutil.which("ffmpeg")), whisper=engine.have("faster_whisper"), rembg=engine.have("rembg"), styles=engine.public_styles())
+    try: import onnxruntime as ort; prov = ort.get_available_providers()
+    except Exception: prov = []
+    fonts = ["Poppins"]+sorted(f for f in os.listdir(fe_core.FONTS) if f.lower().endswith((".ttf", ".otf")))
+    return jsonify(version=VERSION, ffmpeg=bool(shutil.which("ffmpeg")), providers=prov, styles=fe_core.public_styles(), looks=[dict(id=k, name=v["name"], look=v["look"]) for k, v in R.LOOKS.items()],
+        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS)
 
-@app.post("/api/upload")
-def upload():
-    f = request.files["file"]; pid = uuid.uuid4().hex[:8]; d = os.path.join(PROJ, pid); os.makedirs(d)
-    ext = os.path.splitext(f.filename)[1].lower() or ".mp4"; src = "src" + ext; f.save(os.path.join(d, src))
-    def work(cb):
-        meta = engine.ffprobe(os.path.join(d, src)); engine.make_proxy(os.path.join(d, src), os.path.join(d, "proxy.mp4"))
-        P = dict(id=pid, name=f.filename, src=src, dur=meta["dur"], meta=meta, style="studio", words=[], trim=[0, meta["dur"]],
-                 opts=dict(cutout="auto", denoise="light", punch=1.06, h=1920, fps=30, caption=True, music=None, music_vol=.18))
-        jsave(pid, P); return pid
-    return jsonify(pid=pid, job=start_job(work))
-
+# ------------------------------------------------------------------ projekty
+def new_project(name, canvas="9:16"):
+    pid = uuid.uuid4().hex[:8]; os.makedirs(os.path.join(PROJ, pid))
+    P = dict(v=2, id=pid, name=name or "Nowy projekt", canvas=canvas, media={}, seq=[], over=[], music=[], style="studio", look=R.LOOKS["original"]["look"],
+             cap=dict(on=True, words=3, y=.74, anim="pop", safe=True, avoid=False, cps=17, shadow=3), key=dict(place="behind"), motion=dict(auto_punch=True, punch=1.06),
+             audio=dict(denoise="light", norm=True, duck=True, sfx=True, sfx_vol=.5, gap=0), mask=dict(engine="auto", q="good", edge=0, soft=1, fixes=[]), export=dict(accel="auto"))
+    jsave(pid, P); return P
+@app.post("/api/project")
+def p_new(): a = request.get_json() or {}; return jsonify(new_project(a.get("name"), a.get("canvas", "9:16")))
 @app.get("/api/project/<pid>")
-def get_project(pid): return jsonify(jload(pid))
+def p_get(pid): return jsonify(jload(pid))
 @app.post("/api/project/<pid>")
-def set_project(pid):
-    P = request.get_json(); P["id"] = pid; jsave(pid, P); return jsonify(ok=True)
+def p_set(pid): P = request.get_json(); P["id"] = pid; jsave(pid, P); return jsonify(ok=True)
+@app.delete("/api/project/<pid>")
+def p_del(pid): shutil.rmtree(pdir(pid), ignore_errors=True); return jsonify(ok=True)
 @app.get("/api/projects")
-def projects():
+def p_list():
     out = []
     for pid in sorted(os.listdir(PROJ), key=lambda p: -os.path.getmtime(os.path.join(PROJ, p))):
-        try: P = jload(pid); out.append(dict(id=pid, name=P.get("name"), dur=P.get("dur")))
+        try:
+            P = jload(pid)
+            if P.get("v") == 2: out.append(dict(id=pid, name=P.get("name"), clips=len(P.get("seq", []))))
         except Exception: pass
-    return jsonify(out[:12])
+    return jsonify(out[:20])
+@app.get("/api/file/<pid>/<path:name>")
+def p_file(pid, name): return send_file(os.path.join(pdir(pid), os.path.basename(name)), conditional=True)
+@app.get("/api/download/<pid>/<path:name>")
+def p_dl(pid, name): return send_file(os.path.join(pdir(pid), os.path.basename(name)), as_attachment=True)
 
-@app.get("/api/proxy/<pid>")
-def proxy(pid): return send_file(os.path.join(pdir(pid), "proxy.mp4"), mimetype="video/mp4", conditional=True)
-
-@app.post("/api/music/<pid>")
-def music(pid):
-    f = request.files["file"]; n = "music" + (os.path.splitext(f.filename)[1].lower() or ".mp3"); f.save(os.path.join(pdir(pid), n))
-    return jsonify(name=n, label=f.filename)
-
-@app.post("/api/bgimage/<pid>")
-def bgimage(pid):
-    f = request.files["file"]; n = "bg" + (os.path.splitext(f.filename)[1].lower() or ".jpg"); f.save(os.path.join(pdir(pid), n))
-    return jsonify(name=n, label=f.filename)
-
-@app.get("/api/peaks/<pid>")
-def peaks(pid):
-    fp = os.path.join(pdir(pid), "peaks.json")
+# ------------------------------------------------------------------ media
+@app.post("/api/media/<pid>")
+def m_up(pid):
+    f = request.files["file"]; d = pdir(pid); mid = "m"+uuid.uuid4().hex[:6]; ext = os.path.splitext(f.filename)[1].lower() or ".mp4"; fn = f"{mid}{ext}"; f.save(os.path.join(d, fn))
+    P = jload(pid)
+    def work(cb, cancel):
+        cb(.1, "Analizuję plik…"); kind = R.kind_of(fn); inf = R.ffprobe(os.path.join(d, fn)); m = dict(file=fn, kind=kind, name=f.filename, dur=inf["dur"], w=inf["w"], h=inf["h"], audio=inf["audio"], words=[])
+        if kind == "video":
+            cb(.3, "Tworzę podgląd (proxy)…"); W, H = R.canvas_wh(P, 540); m["proxy"] = f"proxy_{mid}.mp4"; R.make_proxy(os.path.join(d, fn), os.path.join(d, m["proxy"]), W, H, inf["audio"])
+        return dict(mid=mid, media=m)
+    return jsonify(mid=mid, job=submit("import", "Import: "+f.filename, work))
+@app.post("/api/reproxy/<pid>")
+def m_reproxy(pid):
+    P = request.get_json(); d = pdir(pid)
+    def work(cb, cancel):
+        W, H = R.canvas_wh(P, 540); items = [(k, m) for k, m in P["media"].items() if m["kind"] == "video"]
+        for i, (k, m) in enumerate(items): cb(i/max(1, len(items)), f"Podgląd {i+1}/{len(items)}"); R.make_proxy(os.path.join(d, m["file"]), os.path.join(d, m["proxy"]), W, H, m["audio"])
+        return "ok"
+    return jsonify(job=submit("import", "Odświeżenie podglądów", work))
+@app.get("/api/peaks/<pid>/<mid>")
+def m_peaks(pid, mid):
+    d = pdir(pid); fp = os.path.join(d, f"peaks_{mid}.json")
     if not os.path.exists(fp):
-        with open(fp, "w") as f: json.dump(engine.peaks(os.path.join(pdir(pid), "proxy.mp4")), f)
+        src = next((f for f in os.listdir(d) if f.startswith(mid+".")), None)
+        if not src: abort(404)
+        json.dump(R.peaks(os.path.join(d, src)), open(fp, "w"))
     return send_file(fp, mimetype="application/json")
+@app.post("/api/lut/<pid>")
+def m_lut(pid): f = request.files["file"]; f.save(os.path.join(pdir(pid), "lut.cube")); return jsonify(name="lut.cube")
+@app.post("/api/plan/<pid>")
+def plan(pid): return jsonify(R.plan_json(request.get_json()))
 
-@app.post("/api/srt/<pid>")
-def srt(pid):
-    return Response(engine.srt(request.get_json()), mimetype="text/plain; charset=utf-8")
+# ------------------------------------------------------------------ transkrypcja, maska
+def dict_pairs():
+    try: return json.load(open(os.path.join(USER, "dict.json"), encoding="utf-8"))
+    except Exception: return [["na stuwe", "na 100"]]
+@app.get("/api/dict")
+def d_get(): return jsonify(dict_pairs())
+@app.post("/api/dict")
+def d_set(): json.dump(request.get_json(), open(os.path.join(USER, "dict.json"), "w", encoding="utf-8"), ensure_ascii=False); return jsonify(ok=True)
+@app.post("/api/dict/apply")
+def d_apply(): return jsonify(R.apply_dict(request.get_json(), dict_pairs()))
+@app.post("/api/transcribe/<pid>/<mid>")
+def tr(pid, mid):
+    a = request.get_json() or {}; P = jload(pid); src = os.path.join(pdir(pid), P["media"][mid]["file"]); size = a.get("size") or fe_models.best_whisper() or "small"
+    return jsonify(job=submit("transcribe", f"Transkrypcja ({size})", lambda cb, cancel: R.transcribe(src, size, a.get("lang", "pl"), dict_pairs(), cb)))
+@app.post("/api/mask/<pid>/<mid>")
+def mk(pid, mid):
+    a = request.get_json() or {}; P = jload(pid); m = P["media"][mid]; d = pdir(pid)
+    return jsonify(job=submit("mask", "Wycinanie osoby: "+m.get("name", mid), lambda cb, cancel: fe_seg.compute_mask(os.path.join(d, m["file"]), d, mid, m, a.get("engine", "auto"), a.get("q", "good"), a.get("pref", "auto"), cb, cancel)))
+@app.get("/api/mask/<pid>/<mid>")
+def mk_get(pid, mid): return jsonify(fe_seg.mask_meta(pdir(pid), mid) or {})
+@app.delete("/api/mask/<pid>/<mid>")
+def mk_del(pid, mid):
+    for p in fe_seg.mpaths(pdir(pid), mid):
+        if os.path.exists(p): os.remove(p)
+    return jsonify(ok=True)
 
-@app.post("/api/prepare")
-def prepare():
-    m = (request.get_json() or {}).get("model", "small")
-    return jsonify(job=start_job(lambda cb: engine.prepare(m, cb)))
-
-@app.post("/api/transcribe/<pid>")
-def transcribe(pid):
-    a = request.get_json() or {}; s = src_of(pid)
-    return jsonify(job=start_job(lambda cb: engine.transcribe(s, a.get("lang", "pl"), a.get("model", "small"), cb)))
-
-def with_music(P, pid):
-    o = P.get("opts", {})
-    if o.get("music"): o["music_path"] = os.path.join(pdir(pid), o["music"])
-    if o.get("bg_image"): o["bg_image_path"] = os.path.join(pdir(pid), o["bg_image"])
-    return P
-
+# ------------------------------------------------------------------ podglad / render / eksport
 @app.post("/api/frame/<pid>")
 def frame(pid):
     a = request.get_json()
     try:
-        r = Response(engine.preview_frame(with_music(a["project"], pid), src_of(pid), float(a["t"]), mask_view=bool(a.get("mask"))), mimetype="image/jpeg")
-        r.headers["X-Seg-Note"] = engine.seg_note().encode("ascii", "ignore").decode() or ""
-        return r
-    except Exception as e: return jsonify(error=str(e)), 500
-
+        b, note = R.preview_frame(a["project"], pdir(pid), float(a["t"]), bool(a.get("mask")), bool(a.get("before")))
+        r = Response(b, mimetype="image/jpeg"); r.headers["X-Note"] = note.encode("ascii", "ignore").decode(); return r
+    except Exception as e: traceback.print_exc(); return jsonify(error=str(e)), 500
 @app.post("/api/render/<pid>")
 def render(pid):
-    a = request.get_json(); P = with_music(a["project"], pid); prev = bool(a.get("preview")); s = src_of(pid)
-    name = f"{os.path.splitext(P.get('name','video'))[0]}_{P.get('style')}{'_preview' if prev else ''}.mp4"
-    outp = os.path.join(pdir(pid), name)
-    return jsonify(job=start_job(lambda cb: (engine.render(P, s, outp, prev, cb), name)[1]))
+    a = request.get_json(); P = a["project"]; d = pdir(pid); jl = []; base = os.path.splitext(P.get("name", "film"))[0].replace(" ", "_")
+    for preset in (a.get("presets") or ["reels"]):
+        prev = bool(a.get("preview")); name = f"{base}_{preset}{'_podglad' if prev else ''}.mp4"; rng = a.get("range")
+        def work(cb, cancel, preset=preset, name=name, prev=prev, rng=rng):
+            r = R.render(P, d, os.path.join(d, name), preset, prev, rng, cb, cancel); return dict(name=name, **r)
+        jl.append(submit("render", f"Eksport: {R.EXPORTS.get(preset, {}).get('name', 'podgląd') if not prev else 'podgląd 540p'}", work))
+    return jsonify(jobs=jl)
+@app.post("/api/srt/<pid>")
+def srt(pid):
+    vtt = request.args.get("fmt") == "vtt"; return Response(R.srt(request.get_json(), 30, vtt), mimetype="text/plain; charset=utf-8")
+@app.post("/api/cover/<pid>")
+def cover(pid):
+    a = request.get_json(); return Response(R.cover_png(a["project"], pdir(pid), float(a["t"])), mimetype="image/png")
 
-@app.get("/api/job/<jid>")
-def job(jid): return jsonify(jobs.get(jid) or dict(state="error", msg="brak zadania"))
-@app.get("/api/download/<pid>/<name>")
-def download(pid, name): return send_file(os.path.join(pdir(pid), os.path.basename(name)), as_attachment=True)
+# ------------------------------------------------------------------ modele, marka
+@app.get("/api/models")
+def models(): return jsonify(fe_models.status())
+@app.post("/api/models/<mid>/<action>")
+def model_act(mid, action):
+    {"download": fe_models.start, "pause": fe_models.pause, "cancel": fe_models.cancel, "delete": fe_models.delete}[action](mid); return jsonify(ok=True)
+@app.get("/api/brand")
+def brand_get(): return jsonify(R.load_brand())
+@app.post("/api/brand")
+def brand_set(): b = request.get_json(); R.save_brand(b); return jsonify(ok=True)
+@app.post("/api/brand/logo")
+def brand_logo():
+    f = request.files["file"]; lid = "l"+uuid.uuid4().hex[:5]; fn = lid+".png"; f.save(os.path.join(fe_core.BRAND, fn)); b = R.load_brand()
+    b["logos"].append(dict(id=lid, file=fn, label=request.form.get("label") or os.path.splitext(f.filename)[0], svg=request.form.get("svg") or "", tint=""))
+    R.save_brand(b); return jsonify(b)
+@app.post("/api/brand/logo/<lid>")
+def brand_logo_upd(lid):  # ponowny raster po zmianie kolorow SVG
+    f = request.files["file"]; b = R.load_brand(); l = next(x for x in b["logos"] if x["id"] == lid); f.save(os.path.join(fe_core.BRAND, l["file"])); R.save_brand(b); return jsonify(b)
+@app.get("/api/brand/file/<name>")
+def brand_file(name): return send_file(os.path.join(fe_core.BRAND, os.path.basename(name)))
+@app.post("/api/brand/font")
+def brand_font(): f = request.files["file"]; f.save(os.path.join(fe_core.FONTS, os.path.basename(f.filename))); return jsonify(name=os.path.basename(f.filename))
 
 def free_port(p=8765):
     for q in range(p, p+50):
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", q)) != 0: return q
     return p
-
 if __name__ == "__main__":
     port = free_port(); url = f"http://127.0.0.1:{port}"
-    threading.Thread(target=lambda: app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False), daemon=True).start()
-    time.sleep(.8)
+    threading.Thread(target=lambda: app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False), daemon=True).start(); time.sleep(.8)
     try:
-        import webview
-        webview.create_window("FancyEdit Studio", url, width=1500, height=920, min_size=(1100, 700)); webview.start()
+        import webview; webview.create_window("FancyEdit Studio 2.0", url, width=1560, height=940, min_size=(1200, 720)); webview.start()
     except Exception:
-        print("FancyEdit Studio działa na", url, "(Ctrl+C = zamknij)"); webbrowser.open(url)
+        print("FancyEdit Studio działa na", url); webbrowser.open(url)
         try:
             while True: time.sleep(3600)
         except KeyboardInterrupt: pass

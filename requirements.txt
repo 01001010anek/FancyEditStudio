@@ -2,6 +2,7 @@ flask
 numpy
 opencv-python
 pillow
+requests
 faster-whisper
 rembg
 onnxruntime

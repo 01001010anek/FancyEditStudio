@@ -1,0 +1,481 @@
+"""Timeline wieloklipowy, renderer, audio, eksport."""
+import os, re, json, math, subprocess, tempfile, wave, time, threading
+import numpy as np, cv2
+from PIL import Image
+from fe_core import *
+import fe_tpl, fe_seg, fe_models
+
+def run(cmd, **kw): return subprocess.run(cmd, check=True, capture_output=True, creationflags=NOWIN, **kw)
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}; IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}; AUD_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+def kind_of(name):
+    e = os.path.splitext(name)[1].lower(); return "image" if e in IMG_EXT else "audio" if e in AUD_EXT else "video"
+
+def ffprobe(path):
+    j = json.loads(run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",path]).stdout)
+    v = next((s for s in j["streams"] if s["codec_type"] == "video"), None); w = h = 0; rot = 0
+    if v:
+        w, h = int(v["width"]), int(v["height"])
+        for sd in (v.get("side_data_list") or []):
+            if "rotation" in sd: rot = int(sd["rotation"])
+        rot = rot or int((v.get("tags") or {}).get("rotate", 0) or 0)
+        if abs(rot) % 180 == 90: w, h = h, w
+    dur = float(j["format"].get("duration") or (v or {}).get("duration") or 0)
+    return dict(w=w, h=h, dur=round(dur, 3), audio=any(s["codec_type"] == "audio" for s in j["streams"]))
+
+CANVAS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
+def canvas_wh(P, scale_w=None):
+    W, H = CANVAS.get(P.get("canvas", "9:16"), (1080, 1920))
+    if scale_w: H = int(round(H*scale_w/W/2)*2); W = scale_w
+    return W, H
+
+def make_proxy(src, dst, W, H, has_audio=True):
+    run(["ffmpeg","-y","-i",src,"-vf",f"fps=30,scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}","-c:v","libx264","-preset","veryfast","-crf","26","-pix_fmt","yuv420p"]
+        + (["-c:a","aac","-b:a","96k"] if has_audio else ["-an"]) + ["-movflags","+faststart",dst])
+
+def peaks(path, per_s=50):
+    raw = subprocess.run(["ffmpeg","-v","error","-i",path,"-vn","-ac","1","-ar","8000","-f","s16le","-"], capture_output=True, creationflags=NOWIN).stdout
+    a = np.abs(np.frombuffer(raw, np.int16).astype(np.float32))/32768; n = int(len(a)/8000*per_s)
+    if n < 1: return []
+    bs = len(a)//n; return [int(min(255, x*255*1.8)) for x in a[:bs*n].reshape(n, bs).max(1)]
+
+# ------------------------------------------------------------------ marka (wspolna dla projektow)
+BRAND_DEF = dict(colors=dict(primary="#ffffff", secondary="#111111", accent="#ffd600", text="#ffffff", bg="#0a0a0a"), logos=[], fonts=[])
+def load_brand():
+    try: b = json.load(open(os.path.join(BRAND, "brand.json"), encoding="utf-8"))
+    except Exception: b = {}
+    return {**BRAND_DEF, **b, "colors": {**BRAND_DEF["colors"], **(b.get("colors") or {})}}
+def save_brand(b): json.dump(b, open(os.path.join(BRAND, "brand.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+def load_logos(b):
+    out = {}
+    for l in b.get("logos", []):
+        try:
+            im = np.array(Image.open(os.path.join(BRAND, l["file"])).convert("RGBA"))
+            if l.get("tint"): r = hexrgb(l["tint"]); im[..., :3] = r
+            out[l["id"]] = im
+        except Exception: pass
+    return out
+
+# ------------------------------------------------------------------ gotowe looki / eksporty
+G = lambda **k: k
+LOOKS = {
+ "original": dict(name="Oryginał", look=dict(bg=dict(mode="none"), person={}, gp={}, gb=None, lut=None)),
+ "studio": dict(name="Jasne studio", look=dict(bg=dict(mode="color", color="#efeeea", color2=""), person=dict(shadow=.3), gp=G(b=8, c=1.05, s=.9), gb=None, lut=None)),
+ "spotlight": dict(name="Czarny spotlight", look=dict(bg=dict(mode="color", color="#050506", color2="#17171b"), person=dict(rim=.5), gp=G(b=-12, c=1.12, s=.85, vig=.45), gb=None, lut=None)),
+ "glass": dict(name="Granatowy gradient", look=dict(bg=dict(mode="color", color="#1b3a8a", color2="#0a1230"), person=dict(shadow=.3, rim=.4, rim_color="#9ec5ff"), gp=G(c=1.05, s=1.1, temp=-.2, vig=.2), gb=None, lut=None)),
+ "kinetic": dict(name="Zielone tło", look=dict(bg=dict(mode="color", color="#3f5d4a", color2=""), person=dict(shadow=.3), gp=G(b=-6, c=1.08, s=.95, tint=.3, vig=.3), gb=None, lut=None)),
+ "blur": dict(name="Rozmyte tło", look=dict(bg=dict(mode="blur"), person=dict(shadow=.2), gp=G(c=1.04), gb=G(s=.9), lut=None)),
+ "cinema": dict(name="Kino ciepłe", look=dict(bg=dict(mode="none"), person={}, gp=G(c=1.12, s=.9, temp=.2, vig=.35, grain=.4), gb=None, lut=None)),
+ "bright": dict(name="Jasny i ostry", look=dict(bg=dict(mode="none"), person={}, gp=G(b=10, c=1.04, s=1.1, sharp=.3), gb=None, lut=None)),
+}
+EXPORTS = {
+ "reels": dict(name="Reels / TikTok / Shorts 1080×1920", w=1080, h=1920, fps=30, crf=17, codec="h264"),
+ "reels720": dict(name="Szybki 720×1280", w=720, h=1280, fps=30, crf=21, codec="h264"),
+ "square": dict(name="Kwadrat 1080×1080", w=1080, h=1080, fps=30, crf=18, codec="h264"),
+ "portrait": dict(name="Pion 4:5 1080×1350", w=1080, h=1350, fps=30, crf=18, codec="h264"),
+ "wide": dict(name="Poziomo 1920×1080", w=1920, h=1080, fps=30, crf=18, codec="h264"),
+ "hevc": dict(name="H.265 1080×1920 (mały plik)", w=1080, h=1920, fps=30, crf=22, codec="h265"),
+}
+
+# ------------------------------------------------------------------ timeline
+def _subtract(segs, cuts):
+    for cs, ce in cuts:
+        new = []
+        for s, e in segs:
+            if ce <= s or cs >= e: new.append([s, e]); continue
+            if cs > s: new.append([s, cs])
+            if ce < e: new.append([ce, e])
+        segs = new
+    return segs
+
+def build(P, fps):
+    media = P.get("media", {}); gap = float((P.get("audio") or {}).get("gap", 0) or 0); plans, cur = [], 0
+    for ci, c in enumerate(P.get("seq", [])):
+        kind = c.get("kind", "video"); sp = float(c.get("speed", 1) or 1); segs = []; off = 0
+        def add(k, s, d, n):
+            nonlocal off
+            if n >= 2: segs.append(dict(kind=k, s=s, d=d, n=n, off=off)); off += n
+        if kind == "gfx": add("gfx", 0, 0, max(2, int(round(float(c.get("dur", 2))*fps))))
+        else:
+            m = media.get(c.get("media"))
+            if not m or m["kind"] == "audio": continue
+            if m["kind"] == "image": add("img", 0, 0, max(2, int(round(float(c.get("dur", 3))*fps))))
+            else:
+                words = m.get("words", []); trim = c.get("trim") or [0, m["dur"]]
+                cuts = [(w["s"], w["e"]) for w in words if w.get("cut")]
+                if gap > 0:
+                    ws = [w for w in words if not w.get("cut") and trim[0] <= w["s"] and w["e"] <= trim[1]]
+                    cuts += [(a["e"]+.12, b["s"]-.12) for a, b in zip(ws, ws[1:]) if b["s"]-a["e"] > gap]
+                frs = sorted(c.get("freezes") or [], key=lambda f: f["t"])
+                for s, e in _subtract([[trim[0], trim[1]]], cuts):
+                    cursor = s
+                    for f in [f for f in frs if s < f["t"] < e]:
+                        add("vid", cursor, f["t"]-cursor, int(round((f["t"]-cursor)/sp*fps))); add("frz", f["t"], 0, int(round(float(f["dur"])*fps))); cursor = f["t"]
+                    add("vid", cursor, e-cursor, int(round((e-cursor)/sp*fps)))
+        if not segs: continue
+        n = off; tr = c.get("tr") or {}; tt = tr.get("type", "cut"); ov = 0
+        if plans and tt != "cut": ov = int(min(round(float(tr.get("dur", .4))*fps), n//2, plans[-1]["n"]//2))
+        plans.append(dict(idx=ci, c=c, kind=kind, segs=segs, n=n, start=cur-ov, ov=ov, tt=tt, sp=sp)); cur = cur-ov+n
+    words = []
+    for pl in plans:
+        if pl["kind"] != "video": continue
+        m = media[pl["c"]["media"]]; trim = pl["c"].get("trim") or [0, m["dur"]]
+        for i, w in enumerate(m.get("words", [])):
+            if w.get("cut"): continue
+            mid = (w["s"]+w["e"])/2
+            for sg in pl["segs"]:
+                if sg["kind"] == "vid" and sg["s"] <= mid < sg["s"]+sg["d"]:
+                    f0 = sg["off"]+max(0, w["s"]-sg["s"])/pl["sp"]*fps; f1 = sg["off"]+min(sg["d"], w["e"]-sg["s"])/pl["sp"]*fps
+                    words.append(dict(w=w["w"], key=bool(w.get("key")), s=(pl["start"]+f0)/fps, e=(pl["start"]+f1)/fps, mid=pl["c"]["media"], i=i)); break
+    keys, grp = [], []
+    def fl():
+        if grp: keys.append(dict(t0=max(0, grp[0]["s"]-.05), t1=grp[-1]["e"]+.6, text=" ".join(g["w"].strip(".,!?;:") for g in grp)))
+    for w in words:
+        if w["key"] and grp and w["s"]-grp[-1]["e"] < .5: grp.append(w)
+        elif w["key"]: fl(); grp = [w]
+        else: fl(); grp = []
+    fl()
+    return dict(plans=plans, total=cur, fps=fps, words=words, keys=keys, overlays=P.get("over", []))
+
+def plan_json(P, fps=30):
+    tl = build(P, fps); cfg = make_cfg(P)
+    return dict(total=tl["total"]/fps, clips=[dict(idx=p["idx"], id=p["c"].get("id"), kind=p["kind"], t0=p["start"]/fps, t1=(p["start"]+p["n"])/fps, ov=p["ov"]/fps, tt=p["tt"],
+        segs=[dict(kind=s["kind"], t0=(p["start"]+s["off"])/fps, t1=(p["start"]+s["off"]+s["n"])/fps, s0=s["s"], s1=s["s"]+s["d"]) for s in p["segs"]], sp=p["sp"]) for p in tl["plans"]],
+        words=tl["words"], keys=tl["keys"], chunks=[dict(t0=c["t0"], t1=c["t1"], text=" ".join(w["w"] for w in c["words"])) for c in build_chunks(tl["words"], cfg)])
+
+# ------------------------------------------------------------------ dekodowanie
+def geo(w, h, W, H, fx=.5):
+    sc = max(W/w, H/h); CW, CH = int(math.ceil(w*sc)), int(math.ceil(h*sc)); return CW, CH, int(round((CW-W)*fx)), int(round((CH-H)*.5))
+def decode(src, s, d, n, speed, fps, lut, cwd, CW, CH, crop, nout=None):
+    vf = ",".join(([f"lut3d={lut}"] if lut else []) + [f"setpts=PTS/{speed}", f"fps={fps}", f"scale={CW}:{CH}"] + ([f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []))
+    w, h = (crop[0], crop[1]) if crop else (CW, CH)
+    cmd = ["ffmpeg","-v","error","-ss",f"{s:.4f}"] + (["-t",f"{d:.4f}"] if d else []) + ["-i",src,"-an","-vf",vf,"-frames:v",str(n),"-f","rawvideo","-pix_fmt","bgr24","-"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, creationflags=NOWIN); sz = w*h*3; last = None
+    try:
+        for _ in range(n):
+            b = p.stdout.read(sz)
+            if len(b) == sz: last = np.frombuffer(b, np.uint8).reshape(h, w, 3).copy()
+            if last is None: break
+            yield last
+    finally:
+        try: p.kill()
+        except Exception: pass
+def cover(im, W, H):
+    h, w = im.shape[:2]; sc = max(W/w, H/h); im = cv2.resize(im, (int(math.ceil(w*sc)), int(math.ceil(h*sc)))); y, x = (im.shape[0]-H)//2, (im.shape[1]-W)//2; return im[y:y+H, x:x+W].copy()
+
+# ------------------------------------------------------------------ renderer
+class Renderer:
+    def __init__(self, P, pdir, W, H, fps, seq=True, no_look=False):
+        self.P, self.pdir, self.W, self.H, self.fps, self.seq = P, pdir, W, H, fps, seq
+        self.tl = build(P, fps); self.cfg = make_cfg(P); self.look = {} if no_look else (P.get("look") or {})
+        self.keys = [dict(t0=k["t0"], t1=k["t1"], spr=key_sprite(k["text"], W, H, self.cfg)) for k in self.tl["keys"]]
+        self.cx = dict(cfg=self.cfg, chunks=build_chunks(self.tl["words"], self.cfg), capcache={}, capy={})
+        b = load_brand(); self.c = dict(W=W, H=H, brand=b, logos=load_logos(b), media={})
+        self.masks = {}; self.gens = {}; self.ovg = {}; self.last_mask = None; self.rtm = None; self.rtc = 0; self.last_i = {}
+        self.mk = P.get("mask") or {}; self.mo = P.get("motion") or {}; self.pref = (P.get("export") or {}).get("accel", "auto")
+        self.lut = self.look.get("lut"); self.notes = set()
+    # ---- media
+    def mpath(self, mid): return os.path.join(self.pdir, self.P["media"][mid]["file"])
+    def mcache(self, mid):
+        if mid not in self.masks: self.masks[mid] = fe_seg.MaskCache(self.pdir, mid)
+        return self.masks[mid]
+    def _gen(self, plan):
+        c = plan["c"]; mid = c["media"]; m = self.P["media"][mid]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"
+        if m["kind"] == "video": CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H, float(rf.get("x", .5)))
+        for sg in plan["segs"]:
+            if sg["kind"] == "img":
+                im = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
+                for _ in range(sg["n"]): yield im, 0.0, None
+            elif sg["kind"] == "frz":
+                fr = next(decode(self.mpath(mid), sg["s"], 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy)), None)
+                if fr is None: fr = np.zeros((self.H, self.W, 3), np.uint8)
+                for _ in range(sg["n"]): yield fr, sg["s"], (CW, CH) if track else None
+            else:
+                crop = None if track else (self.W, self.H, ox, oy); j = 0
+                for fr in decode(self.mpath(mid), sg["s"], sg["d"], sg["n"], sp, self.fps, self.lut, self.pdir, CW, CH, crop):
+                    yield fr, sg["s"]+j*sp/self.fps, (CW, CH) if track else None; j += 1
+                while j < sg["n"]: yield fr, sg["s"]+j*sp/self.fps, (CW, CH) if track else None; j += 1
+    def clip_frame(self, plan, i):
+        """-> (okno WxH BGR, czas zrodlowy, centroid_maski_x lub None)"""
+        c = plan["c"]; m = self.P["media"][c["media"]]
+        if self.seq and self.last_i.get(plan["idx"], -1)+1 == i or (self.seq and i == 0):
+            g = self.gens.get(plan["idx"]) or self.gens.setdefault(plan["idx"], self._gen(plan)); self.last_i[plan["idx"]] = i
+            try: fr, ts, canvas = next(g)
+            except StopIteration: fr, ts, canvas = np.zeros((self.H, self.W, 3), np.uint8), 0.0, None
+        else:  # dostep losowy
+            sg, j = None, 0
+            for s in plan["segs"]:
+                if s["off"] <= i < s["off"]+s["n"]: sg, j = s, i-s["off"]; break
+            sg = sg or plan["segs"][0]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"
+            if sg["kind"] == "img": return cover(cv2.imread(self.mpath(c["media"])), self.W, self.H), 0.0, None
+            CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H, float(rf.get("x", .5))); ts = sg["s"]+(j*sp/self.fps if sg["kind"] == "vid" else 0)
+            fr = next(decode(self.mpath(c["media"]), ts, 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy)), None)
+            if fr is None: fr = np.zeros((self.H, self.W, 3), np.uint8)
+            canvas = (CW, CH) if track else None
+        if canvas is not None:  # reframe sledzacy: okno wokol srodka maski
+            CW, CH = canvas; mm = self.mcache(c["media"]).at(ts); cx = .5
+            if mm is not None:
+                col = mm.sum(0); cx = float((col*np.arange(len(col))).sum()/max(col.sum(), 1e-3)/len(col))
+            ox = int(clamp(cx*CW-self.W/2, 0, CW-self.W)); oy = (CH-self.H)//2; fr = fr[oy:oy+self.H, ox:ox+self.W]
+        return fr, ts, None
+    def window_mask(self, plan, ts, fr):
+        c = plan["c"]; mid = c["media"]; m = self.P["media"][mid]; mc = self.mcache(mid); raw = mc.at(ts)
+        if raw is not None and m["kind"] == "video":
+            rf = c.get("reframe") or {}; CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H, float(rf.get("x", .5)))
+            if rf.get("mode") == "track":
+                col = raw.sum(0); cxn = float((col*np.arange(len(col))).sum()/max(col.sum(), 1e-3)/len(col)); ox = int(clamp(cxn*CW-self.W/2, 0, CW-self.W))
+            mh, mw = raw.shape; x0, x1 = int(round(ox/CW*mw)), int(round((ox+self.W)/CW*mw)); y0, y1 = int(round(oy/CH*mh)), int(round((oy+self.H)/CH*mh))
+            sub = raw[y0:max(y1, y0+2), x0:max(x1, x0+2)]
+        else:
+            e = fe_seg.get_eng(self.mk.get("engine", "auto"), self.pref)
+            if e.name == "grabcut" and self.mk.get("engine", "auto") != "grabcut": self.notes.add(fe_seg.eng_note(self.mk.get("engine", "auto")))
+            if self.rtm is None or not self.seq or self.rtc % 2 == 0: self.rtm = e.mask_frame(fr)
+            self.rtc += 1; sub = self.rtm
+        mm = fe_seg.refine(sub, self.mk.get("edge", 0), self.mk.get("soft", 1), self.W, self.H)
+        return fe_seg.apply_fixes(mm, [f for f in (self.mk.get("fixes") or []) if f.get("mid") in (None, mid)], ts, self.W, self.H)
+    def zoom_at(self, plan, i):
+        c = plan["c"]; z = 1.0
+        if plan["kind"] == "video" and self.mo.get("auto_punch", True):
+            k = 0
+            for si, s in enumerate(plan["segs"]):
+                if s["off"] <= i < s["off"]+s["n"]: k = si; break
+            if k % 2 == 1: z = float(c.get("punch") or self.mo.get("punch", 1.06))
+        kf = sorted(c.get("zoom") or [], key=lambda a: a["t"]); t = i/self.fps
+        if kf:
+            if t <= kf[0]["t"]: z *= kf[0]["z"]
+            elif t >= kf[-1]["t"]: z *= kf[-1]["z"]
+            else:
+                for a, b in zip(kf, kf[1:]):
+                    if a["t"] <= t <= b["t"]: z *= a["z"]+(b["z"]-a["z"])*ease((t-a["t"])/max(1e-3, b["t"]-a["t"])); break
+        return z
+    def bgmedia(self, T):
+        bg = (self.look.get("bg") or {}); mode = bg.get("mode"); mid = bg.get("media")
+        if mode not in ("image", "video") or mid not in self.P["media"]: return None
+        m = self.P["media"][mid]
+        if m["kind"] == "image":
+            k = ("bgi", mid, self.W, self.H)
+            if k not in self.c["media"]: self.c["media"][k] = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
+            return self.c["media"][k]
+        return self.ov_frame(("bg", mid), mid, T, 0.0, loop=True)
+    def ov_frame(self, key, mid, T, t0, loop=False, src_in=0.0):
+        m = self.P["media"][mid]
+        if m["kind"] == "image":
+            k = ("img", mid, self.W, self.H)
+            if k not in self.c["media"]: self.c["media"][k] = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
+            return self.c["media"][k]
+        ts = src_in+(T-t0)
+        if loop and m["dur"] > 0: ts = ts % m["dur"]
+        if self.seq:
+            if key not in self.ovg:
+                CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H)
+                def g():
+                    while True:
+                        for fr in decode(self.mpath(mid), src_in, 0, int(m["dur"]*self.fps)+1, 1, self.fps, None, self.pdir, CW, CH, (self.W, self.H, ox, oy)): yield fr
+                        if not loop: break
+                self.ovg[key] = g()
+            try: return next(self.ovg[key])
+            except StopIteration: return np.zeros((self.H, self.W, 3), np.uint8)
+        CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H)
+        return next(decode(self.mpath(mid), ts, 0, 1, 1, self.fps, None, self.pdir, CW, CH, (self.W, self.H, ox, oy)), np.zeros((self.H, self.W, 3), np.uint8))
+    # ---- kompozycja
+    def need_mask(self, T, act_behind):
+        lk = self.look; bg = (lk.get("bg") or {}).get("mode", "none"); pf = lk.get("person") or {}
+        if bg != "none" or act_behind or any(pf.get(k) for k in ("shadow", "outline", "rim")) or abs(pf.get("scale", 1)-1) > .001 or pf.get("dx") or pf.get("dy"): return True
+        if self.cfg["capc"]["on"] and self.cfg["capc"]["avoid"]:
+            for ci, c in enumerate(self.cx["chunks"]):
+                if c["t0"] <= T < c["t1"] and ci not in self.cx["capy"]: return True
+        return False
+    def clip_img(self, plan, i, T):
+        W, H = self.W, self.H
+        if plan["kind"] == "gfx":
+            img = np.zeros((H, W, 3), np.uint8); c = plan["c"]; fe_tpl.draw(c.get("tpl", "title"), img, i/self.fps, plan["n"]/self.fps, c.get("p"), self.c); return img
+        fr, ts, _ = self.clip_frame(plan, i); z = self.zoom_at(plan, i)
+        act = [k for k in self.keys if k["t0"] <= T <= k["t1"]+EXIT and self.cfg["kmode"] == "behind"]
+        m = self.window_mask(plan, ts, fr) if plan["kind"] == "video" and self.need_mask(T, bool(act)) else None
+        if z != 1: fr = zoom_img(fr, z); m = zoom_img(m, z) if m is not None else None
+        if m is not None: self.last_mask = m
+        behind = (lambda cv: [draw_key(cv, k, T, self.cfg, W, H) for k in act]) if act and m is not None else None
+        return apply_look(fr, m, self.look, W, H, self.bgmedia(T), behind)
+    def draw_ov(self, img, ov, T):
+        W, H = self.W, self.H; t = T-ov["t0"]; dur = float(ov["dur"])
+        if ov["kind"] == "graphic": fe_tpl.draw(ov["tpl"], img, t, dur, ov.get("p"), self.c); return
+        if ov.get("media") not in self.P["media"]: return
+        fr = self.ov_frame(("ov", ov["id"]), ov["media"], T, ov["t0"], loop=bool(ov.get("loop", True)), src_in=float(ov.get("src_in", 0))); a = min(ease(t/.25), ease((dur-t)/.25)); fit = ov.get("fit", "cover")
+        if fit == "cover": over(img, np.concatenate([fr[..., ::-1], np.full(fr.shape[:2]+(1,), 255, np.uint8)], 2), 0, 0, a); return
+        w, h = int(W*float(ov.get("w", .5))), int(H*float(ov.get("h", .3))); x, y = int(W*float(ov.get("x", .5))), int(H*float(ov.get("y", .3))); sc = .75+.25*back(t/.35)
+        sub = cover(fr, max(2, w), max(2, h)); msk = Image.new("L", (sub.shape[1], sub.shape[0]), 0); ImageDraw_rr(msk, int(min(w, h)*.08))
+        rgba = np.concatenate([sub[..., ::-1], np.array(msk)[..., None]], 2)
+        sh = fe_tpl.rr_sprite(sub.shape[1], sub.shape[0], int(min(w, h)*.08), (0, 0, 0), 150, None, 0, 14)
+        sp = cv2.resize(sh, (int(sh.shape[1]*sc), int(sh.shape[0]*sc))); over(img, sp, x-sp.shape[1]//2, y-sp.shape[0]//2, a*.8)
+        rg = cv2.resize(rgba, (max(2, int(rgba.shape[1]*sc)), max(2, int(rgba.shape[0]*sc)))); over(img, rg, x-rg.shape[1]//2, y-rg.shape[0]//2, a)
+    def frame(self, n, compose=True):
+        W, H, fps = self.W, self.H, self.fps; T = n/fps; act = [p for p in self.tl["plans"] if p["start"] <= n < p["start"]+p["n"]]; act.sort(key=lambda p: p["start"])
+        if not compose:
+            for p in act:
+                if p["kind"] != "gfx": self.clip_frame(p, n-p["start"])
+            return None
+        imgs = [self.clip_img(p, n-p["start"], T) for p in act]
+        if not imgs: img = np.zeros((H, W, 3), np.uint8)
+        elif len(imgs) == 1: img = imgs[0]
+        else: b = act[1]; img = transition(b["tt"], imgs[0], imgs[1], (n-b["start"])/max(1, b["ov"]))
+        for ov in self.tl["overlays"]:
+            if ov["kind"] == "media" and ov["t0"] <= T < ov["t0"]+ov["dur"]: self.draw_ov(img, ov, T)
+        if self.cfg["kmode"] != "behind":
+            for k in self.keys:
+                if k["t0"] <= T <= k["t1"]+EXIT: draw_key(img, k, T, self.cfg, W, H)
+        if self.cfg["capc"]["on"]: draw_caps(img, T, self.cx, W, H, self.last_mask)
+        for ov in self.tl["overlays"]:
+            if ov["kind"] == "graphic" and ov["t0"] <= T < ov["t0"]+ov["dur"]: self.draw_ov(img, ov, T)
+        return img
+
+from PIL import ImageDraw
+def ImageDraw_rr(msk, r): ImageDraw.Draw(msk).rounded_rectangle((0, 0, msk.size[0]-1, msk.size[1]-1), r, fill=255)
+
+# ------------------------------------------------------------------ SFX i audio
+def make_sfx():
+    d = os.path.join(MODELS, "sfx"); os.makedirs(d, exist_ok=True); sr = 44100; rng = np.random.RandomState(3)
+    def save(name, x):
+        p = os.path.join(d, name)
+        if not os.path.exists(p):
+            x = np.clip(x/max(1e-6, np.abs(x).max())*.8, -1, 1); w = wave.open(p, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes((x*32767).astype(np.int16).tobytes()); w.close()
+        return p
+    n = int(sr*.55); x = rng.randn(n); a = np.linspace(.02, .45, n); y = np.zeros(n); s = 0
+    for i in range(n): s += a[i]*(x[i]-s); y[i] = s
+    env = np.sin(np.linspace(0, np.pi, n))**2; whoosh = save("whoosh.wav", y*env)
+    n = int(sr*.18); tt = np.arange(n)/sr; pop = save("pop.wav", np.sin(2*np.pi*(700+900*np.exp(-tt*30))*tt)*np.exp(-tt*22))
+    return whoosh, pop
+
+def atempo(sp):
+    out = []
+    while sp > 2.0: out.append("atempo=2.0"); sp /= 2.0
+    while sp < .5: out.append("atempo=0.5"); sp /= .5
+    out.append(f"atempo={sp:.4f}"); return ",".join(out)
+
+def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None):
+    A = P.get("audio") or {}; media = P.get("media", {}); inputs, fc, vparts = [], [], []; total = tl["total"]/fps
+    def inp(path, pre=None): inputs.extend((pre or [])+["-i", path]); return len(inputs and [x for x in inputs if x == "-i"])-1
+    mi = {}
+    for pl in tl["plans"]:
+        if pl["kind"] != "video": continue
+        c = pl["c"]; m = media[c["media"]]
+        if not m.get("audio") or c.get("mute"): continue
+        if c["media"] not in mi: mi[c["media"]] = inp(os.path.join(pdir, m["file"]))
+        k = mi[c["media"]]; nxt = next((q for q in tl["plans"] if q["idx"] > pl["idx"]), None); vol = float(c.get("vol", 1))
+        for si, sg in enumerate(pl["segs"]):
+            if sg["kind"] != "vid": continue
+            ch = f"[{k}:a]atrim=start={sg['s']:.4f}:duration={sg['d']:.4f},asetpts=PTS-STARTPTS"
+            if abs(pl["sp"]-1) > .01: ch += ","+atempo(pl["sp"])
+            if si == 0 and pl["ov"]: ch += f",afade=t=in:st=0:d={pl['ov']/fps:.3f}"
+            if sg is pl["segs"][-1] and nxt and nxt["ov"]: dd = sg["n"]/fps; ch += f",afade=t=out:st={max(0, dd-nxt['ov']/fps):.3f}:d={nxt['ov']/fps:.3f}"
+            ms = int((pl["start"]+sg["off"])/fps*1000); lab = f"v{len(vparts)}"; fc.append(f"{ch},volume={vol},adelay={ms}|{ms}[{lab}]"); vparts.append(lab)
+    dn = {"light": ",afftdn=nr=6:nf=-50", "strong": ",afftdn=nr=14:nf=-40"}.get(A.get("denoise", "light"), "")
+    if vparts:
+        fc.append("".join(f"[{l}]" for l in vparts)+f"amix=inputs={len(vparts)}:normalize=0:dropout_transition=0,highpass=f=80{dn},acompressor=threshold=-18dB:ratio=3:attack=5:release=120[voice]")
+    # SFX
+    sfx = []
+    if A.get("sfx", True):
+        whoosh, pop = make_sfx(); sv = float(A.get("sfx_vol", .5))
+        for pl in tl["plans"]:
+            if pl["ov"]: sfx.append((whoosh, pl["start"]/fps))
+        for ov in tl["overlays"]:
+            if ov["kind"] == "graphic" and ov.get("tpl") in ("popup", "sticker", "stat", "cta", "lower3", "pills"): sfx.append((pop, ov["t0"]))
+    sl = []
+    for path, t in sfx[:40]:
+        k = inp(path); ms = int(max(0, t)*1000); lab = f"s{len(sl)}"; fc.append(f"[{k}:a]volume={float(A.get('sfx_vol', .5))},adelay={ms}|{ms}[{lab}]"); sl.append(lab)
+    if sl: fc.append("".join(f"[{l}]" for l in sl)+f"amix=inputs={len(sl)}:normalize=0[sfxb]")
+    # muzyka
+    ml = []
+    for mu in P.get("music", []):
+        m = media.get(mu.get("media"))
+        if not m: continue
+        k = inp(os.path.join(pdir, m["file"]), ["-stream_loop", "-1"]); t0 = float(mu.get("t0", 0)); dur = float(mu.get("dur") or max(.1, total-t0)); ms = int(t0*1000); lab = f"m{len(ml)}"
+        fc.append(f"[{k}:a]atrim=duration={dur:.3f},asetpts=PTS-STARTPTS,volume={float(mu.get('vol', .18))},afade=t=in:d=.4,afade=t=out:st={max(0, dur-1.5):.3f}:d=1.5,adelay={ms}|{ms}[{lab}]"); ml.append(lab)
+    if ml: fc.append("".join(f"[{l}]" for l in ml)+(f"amix=inputs={len(ml)}:normalize=0[musb]" if len(ml) > 1 else "anull[musb]"))
+    final = []
+    if vparts:
+        if ml and A.get("duck", True): fc.append("[voice]asplit=2[v1][v2]"); fc.append("[musb][v1]sidechaincompress=threshold=0.04:ratio=10:attack=20:release=300[mduck]"); final += ["v2", "mduck"]
+        else: final += ["voice"]+(["musb"] if ml else [])
+    elif ml: final.append("musb")
+    if sl: final.append("sfxb")
+    if not final: return None
+    fc.append("".join(f"[{l}]" for l in final)+f"amix=inputs={len(final)}:normalize=0:duration=longest[mix]")
+    tail = "[mix]"+(f"atrim=start={rng[0]:.3f}:end={rng[1]:.3f},asetpts=PTS-STARTPTS," if rng else "")+("loudnorm=I=-14:TP=-1.5:LRA=11," if A.get("norm", True) else "")+f"atrim=duration={total:.3f}[aout]"
+    fc.append(tail); script = out_wav+".fc.txt"; open(script, "w", encoding="utf-8").write(";\n".join(fc))
+    run(["ffmpeg", "-y"]+inputs+["-filter_complex_script", script, "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", out_wav]); os.remove(script); return out_wav
+
+# ------------------------------------------------------------------ eksport
+def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, cancel=None):
+    cb = cb or (lambda *a: None); ex = {**EXPORTS.get(preset, EXPORTS["reels"])}
+    if preview: W, H = canvas_wh(P, 540); fps, crf, codec = 24, 24, "h264"
+    else: W, H, fps, crf, codec = ex["w"], ex["h"], ex.get("fps", 30), ex.get("crf", 18), ex.get("codec", "h264")
+    R = Renderer(P, pdir, W, H, fps, True); N = R.tl["total"]
+    if N < 2: raise RuntimeError("Oś czasu jest pusta.")
+    a, b = (int(rng[0]*fps), int(rng[1]*fps)) if rng else (0, N); b = min(b, N); vtmp = out_path+".v.mp4"
+    enc = ["libx265", "-tag:v", "hvc1"] if codec == "h265" else ["libx264"]
+    ff = subprocess.Popen(["ffmpeg","-y","-f","rawvideo","-pix_fmt","bgr24","-s",f"{W}x{H}","-r",str(fps),"-i","-","-c:v"]+enc+["-preset","veryfast","-crf",str(crf),"-pix_fmt","yuv420p",vtmp], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN)
+    t0 = time.time()
+    try:
+        for n in range(b):
+            if cancel and cancel(): ff.kill(); raise RuntimeError("anulowano")
+            if n < a: R.frame(n, compose=False); continue
+            ff.stdin.write(R.frame(n).tobytes())
+            if (n-a) % 4 == 0:
+                el = time.time()-t0; d = n-a+1; cb(.9*d/(b-a), f"Klatka {d}/{b-a} · ETA {int(el/d*(b-a-d))} s")
+        ff.stdin.close(); ff.wait()
+    except Exception:
+        try: ff.kill()
+        except Exception: pass
+        raise
+    cb(.92, "Miksuję dźwięk…"); aud = os.path.join(pdir, "_audio.m4a")
+    try: ap = build_audio(P, pdir, R.tl, fps, aud, (a/fps, b/fps) if rng else None)
+    except subprocess.CalledProcessError as e: raise RuntimeError("Błąd miksu dźwięku: "+(e.stderr or b"").decode("utf-8", "ignore")[-300:])
+    if ap: run(["ffmpeg","-y","-i",vtmp,"-i",ap,"-map","0:v","-map","1:a","-c:v","copy","-c:a","copy","-shortest",out_path]); os.remove(ap)
+    else: os.replace(vtmp, out_path)
+    if os.path.exists(vtmp): os.remove(vtmp)
+    cb(1, "Gotowe"); return dict(note=" ".join(sorted(R.notes)))
+
+def preview_frame(P, pdir, T, mask_view=False, before=False, W=540):
+    W, H = canvas_wh(P, W); R = Renderer(P, pdir, W, H, 30, False, no_look=before); n = int(round(T*30)); n = max(0, min(n, max(0, R.tl["total"]-1)))
+    if mask_view:
+        act = [p for p in R.tl["plans"] if p["start"] <= n < p["start"]+p["n"] and p["kind"] == "video"]
+        if not act: raise RuntimeError("Brak klipu w tym miejscu.")
+        pl = act[-1]; fr, ts, _ = R.clip_frame(pl, n-pl["start"]); m = R.window_mask(pl, ts, fr); img = cv2.cvtColor((m*255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    else: img = R.frame(n)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88]); return buf.tobytes(), " ".join(sorted(R.notes))
+
+def cover_png(P, pdir, T):
+    W, H = canvas_wh(P); R = Renderer(P, pdir, W, H, 30, False); n = max(0, min(int(round(T*30)), max(0, R.tl["total"]-1)))
+    ok, buf = cv2.imencode(".png", R.frame(n)); return buf.tobytes()
+
+# ------------------------------------------------------------------ transkrypcja i slownik
+def apply_dict(words, pairs):
+    for w in words:
+        for a, b in pairs:
+            if a and w["w"].lower().strip(".,!?;:") == a.lower().strip(): w["w"] = re.sub(re.escape(a.strip()), b, w["w"], flags=re.I)
+    # frazy wielowyrazowe
+    i = 0
+    while i < len(words):
+        for a, b in pairs:
+            parts = a.lower().split()
+            if len(parts) > 1 and i+len(parts) <= len(words) and [x["w"].lower().strip(".,!?;:") for x in words[i:i+len(parts)]] == parts:
+                words[i]["w"] = b; words[i]["e"] = words[i+len(parts)-1]["e"]; del words[i+1:i+len(parts)]
+        i += 1
+    return words
+def transcribe(src, size="small", lang="pl", pairs=None, cb=None):
+    cb = cb or (lambda *a: None)
+    if not fe_models.is_ready(fe_models.entry("whisper-"+size)): raise RuntimeError(f"Model Whisper '{size}' nie jest pobrany. Otwórz menu Modele i pobierz go.")
+    from faster_whisper import WhisperModel
+    tmp = tempfile.mktemp(suffix=".wav"); run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000",tmp]); cb(.03, "Ładuję model…")
+    m = WhisperModel(fe_models.whisper_dir(size), device="cpu", compute_type="int8"); cb(.08, "Transkrybuję…")
+    segs, info = m.transcribe(tmp, language=None if lang == "auto" else lang, word_timestamps=True, vad_filter=True); words = []
+    for sg in segs:
+        for w in (sg.words or []):
+            t = w.word.strip()
+            if t: words.append(dict(w=t, s=round(w.start, 3), e=round(w.end, 3), key=False, cut=False))
+        if info.duration: cb(min(.98, .08+.9*sg.end/info.duration), f"Transkrybuję… {len(words)} słów")
+    os.remove(tmp); return apply_dict(words, pairs or [])
+
+def srt(P, fps=30, vtt=False):
+    tl = build(P, fps); cfg = make_cfg(P); ch = build_chunks(tl["words"], cfg)
+    ts = lambda t: "%02d:%02d:%02d%s%03d" % (int(t//3600), int(t//60) % 60, int(t) % 60, "." if vtt else ",", int(round((t % 1)*1000)) % 1000)
+    body = "\n".join(f"{i}\n{ts(c['t0'])} --> {ts(c['t1'])}\n"+" ".join(w["w"] for w in c["words"])+"\n" for i, c in enumerate(ch, 1))
+    return ("WEBVTT\n\n" if vtt else "")+body
