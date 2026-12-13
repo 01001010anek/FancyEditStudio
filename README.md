@@ -28,3 +28,8 @@ Menu **Marka**: paleta (zmiana koloru przekolorowuje szablony używające „kol
 - Reframe ze śledzeniem osoby wymaga policzonej maski i jest wolniejszy; pędzel poprawek jest względem widoku bez zoomu.
 - Przyspieszenie GPU: wymaga `onnxruntime-directml` (Windows) lub CUDA; domyślnie CPU.
 - Heurystyki (auto słowa-klucze, powtórki, omijanie twarzy) mogą się mylić – zawsze można cofnąć.
+
+## Gdy aplikacja się nie otwiera
+- „127.0.0.1 refused to connect” oznaczało start okna przed serwerem lub błąd przy starcie. Wersja 2.0.1 najpierw uruchamia serwer, czeka aż odpowie, a przy błędzie pokazuje okno z komunikatem.
+- Pełny log: `%USERPROFILE%\FancyEditStudio\log.txt`.
+- Okno aplikacji wymaga Microsoft Edge WebView2 (Windows 10/11). Bez niego aplikacja otworzy się w przeglądarce pod adresem pokazanym w logu (zwykle http://127.0.0.1:8765).

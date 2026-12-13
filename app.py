@@ -6,8 +6,20 @@ EXE_DIR = os.path.dirname(sys.executable) if FROZEN else HERE
 os.environ["PATH"] = EXE_DIR + os.pathsep + os.path.join(EXE_DIR, "ffmpeg") + os.pathsep + os.environ.get("PATH", "")
 USER = os.path.join(os.path.expanduser("~"), "FancyEditStudio"); os.makedirs(USER, exist_ok=True)
 if FROZEN: sys.stdout = sys.stderr = open(os.path.join(USER, "log.txt"), "a", encoding="utf-8")
-from flask import Flask, request, jsonify, send_file, send_from_directory, abort, Response
-import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl
+def crash(msg):
+    try: open(os.path.join(USER, "log.txt"), "a", encoding="utf-8").write("\n[START] "+msg+"\n")
+    except Exception: pass
+    print(msg, file=sys.__stderr__ if sys.__stderr__ else sys.stderr)
+    if os.name == "nt":
+        try:
+            import ctypes; ctypes.windll.user32.MessageBoxW(0, "FancyEdit nie wystartował:\n\n"+msg[-900:]+"\n\nPełny log: "+os.path.join(USER, "log.txt"), "FancyEdit Studio", 0x10)
+        except Exception: pass
+    sys.exit(1)
+try:
+    from flask import Flask, request, jsonify, send_file, send_from_directory, abort, Response
+    import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl
+except Exception:
+    import traceback; crash(traceback.format_exc())
 
 PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.0"
 app = Flask(__name__, static_folder=os.path.join(HERE, "static"), static_url_path="/static")
@@ -197,13 +209,26 @@ def free_port(p=8765):
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", q)) != 0: return q
     return p
+def wait_ready(port, tries=75):
+    for _ in range(tries):
+        try: socket.create_connection(("127.0.0.1", port), timeout=.3).close(); return True
+        except OSError: time.sleep(.2)
+    return False
 if __name__ == "__main__":
-    port = free_port(); url = f"http://127.0.0.1:{port}"
-    threading.Thread(target=lambda: app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False), daemon=True).start(); time.sleep(.8)
+    try:
+        from werkzeug.serving import make_server
+        port = free_port(); srv = make_server("127.0.0.1", port, app, threaded=True)  # gniazdo jest juz zwiazane i nasluchuje
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    except Exception:
+        import traceback; crash("Nie udało się uruchomić serwera lokalnego:\n"+traceback.format_exc())
+    url = f"http://127.0.0.1:{port}"
+    if not wait_ready(port): crash("Serwer lokalny nie odpowiada na "+url)
+    print("FancyEdit Studio działa na", url, flush=True)
     try:
         import webview; webview.create_window("FancyEdit Studio 2.0", url, width=1560, height=940, min_size=(1200, 720)); webview.start()
     except Exception:
-        print("FancyEdit Studio działa na", url); webbrowser.open(url)
+        import traceback; print("Okno aplikacji niedostępne, otwieram przeglądarkę:\n"+traceback.format_exc(), flush=True)
+        webbrowser.open(url)
         try:
             while True: time.sleep(3600)
         except KeyboardInterrupt: pass
