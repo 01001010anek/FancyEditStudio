@@ -2,7 +2,7 @@
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],v=$("#v");
 const J=(u,b,m)=>fetch(u,b!==undefined?{method:m||"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{}).then(r=>r.json());
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let S=null,INFO=null,PLAN=null,BRAND=null,DICT=[],TAB="media",RTAB="tx",SEL=null,TL=0,playing=false,pps=60,U=[],R=[],FM=null,PK={},JOBS=[],wsel=new Set(),anchor=null,curKey="",last=0,saveT=null,planT=null,fxT=null,snapOnce=true;
+let S=null,INFO=null,PLAN=null,BRAND=null,DICT=[],TAB="media",RTAB="tx",SEL=null,TL=0,playing=false,pps=60,U=[],R=[],FM=null,PK={},JOBS=[],wsel=new Set(),anchor=null,curKey="",last=0,saveT=null,planT=null,fxT=null,snapOnce=true,PV=null,pvJob=null,pvT=null,HC="",wasFresh=false,PVMSG="";
 const toast=(t,ms=3500)=>{const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(e._t);if(ms)e._t=setTimeout(()=>e.style.display="none",ms)};
 const bar=p=>$("#bar").style.width=(p*100)+"%";
 const getPath=(o,p)=>p.split(".").reduce((a,k)=>a==null?a:a[k],o);
@@ -18,7 +18,18 @@ function snap(){U.push(state());if(U.length>60)U.shift();R=[]}
 function restore(s){S=JSON.parse(s);touch(true,true);renderAll()}
 function undo(){if(U.length){R.push(state());restore(U.pop())}}function redo(){if(R.length){U.push(state());restore(R.pop())}}
 function save(){clearTimeout(saveT);saveT=setTimeout(()=>J("/api/project/"+S.id,S),500)}
-function touch(plan=true,fx=true){save();if(plan)refreshPlan();if(fx)autoFx()}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const hashS=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return (h>>>0).toString(36)};
+const curHash=()=>hashS(JSON.stringify(S,(k,v)=>k==="name"||k==="id"?undefined:v));
+const pvFresh=()=>!!(PV&&PV.key===HC);
+function touch(plan=true,fx=true){save();HC=curHash();if(plan)refreshPlan();if(wasFresh&&!pvFresh()){wasFresh=false;if(!playing)place(TL)}badge();if(fx)schedulePreview()}
+function badge(msg){const e=$("#pvb");if(!e)return;if(msg!==undefined)PVMSG=msg;e.textContent=pvFresh()?"podgląd z efektami ✓":(PVMSG||"podgląd nieaktualny")}
+function schedulePreview(force){clearTimeout(pvT);if(!S||!PLAN)return;if(!force&&(!$("#auto").checked||playing))return;pvT=setTimeout(renderPreview,force?0:2200)}
+async function renderPreview(){if(!S||!PLAN||!PLAN.total||pvFresh())return;const key=HC;badge("renderuję podgląd…");
+ const r=await J("/api/preview/"+S.id,{project:S,key,w:+$("#pvq").value});pvJob={id:r.job,key};
+ for(;;){const j=await J("/api/job/"+r.job);if(!pvJob||pvJob.id!==r.job)return;badge("renderuję podgląd "+Math.round(j.p*100)+"%");
+  if(j.state==="done"){PV={key,url:`/api/file/${S.id}/${j.res.name}`};pvJob=null;if(PV.key===HC){badge();if(!playing)place(TL)}else{badge("podgląd nieaktualny");schedulePreview()}if(j.res.note)toast(j.res.note,9000);return}
+  if(j.state==="error"){pvJob=null;badge("błąd podglądu");toast("Podgląd: "+j.msg,12000);return}if(j.state==="canceled")return;await sleep(500)}}
 function refreshPlan(now){clearTimeout(planT);const go=async()=>{if(!S)return;PLAN=await J("/api/plan/"+S.id,S);TL=clamp(TL,0,PLAN.total);drawTL();ui();renderRight();if(TAB==="osoba"||TAB==="napisy")renderPanelSoft()};now?go():planT=setTimeout(go,120)}
 
 /* ---------- start ---------- */
@@ -31,7 +42,7 @@ async function init(){
 }
 async function newProject(name,canvas){S=await J("/api/project",{name:name||"Nowy projekt",canvas:canvas||"9:16"});location.hash=S.id;await afterLoad()}
 async function load(pid){S=await J("/api/project/"+pid);if(!S.id)throw 0;location.hash=pid;await afterLoad()}
-async function afterLoad(){U=[];R=[];SEL=null;TL=0;PK={};v.removeAttribute("src");v.dataset.u="";$("#pn").textContent=S.name;setCanvas();PLAN=await J("/api/plan/"+S.id,S);renderAll();place(0)}
+async function afterLoad(){U=[];R=[];SEL=null;TL=0;PK={};PV=null;pvJob=null;wasFresh=false;v.removeAttribute("src");v.dataset.u="";$("#pn").textContent=S.name;setCanvas();PLAN=await J("/api/plan/"+S.id,S);HC=curHash();renderAll();place(0);schedulePreview();startTourIfFirst()}
 function setCanvas(){const[a,b]=S.canvas.split(":").map(Number),vw=$("#vw");vw.style.aspectRatio=a+"/"+b;const mh=$("main").clientHeight-48;vw.style.height=Math.min(mh,($("main").clientWidth-20)*b/a)+"px";vw.style.width=(parseFloat(vw.style.height)*a/b)+"px"}
 addEventListener("resize",()=>S&&setCanvas());
 function renderAll(){renderTabs();renderPanel();renderRight();drawTL();ui()}
@@ -41,6 +52,7 @@ const clipAt=t=>{let r=null;if(PLAN)for(const c of PLAN.clips)if(t>=c.t0&&t<c.t1
 const segAt=(c,t)=>c.segs.find(s=>t>=s.t0&&t<s.t1);
 function place(t){
  TL=clamp(t,0,PLAN?PLAN.total:0);const c=clipAt(TL),gp=$("#gfxph");curKey="";
+ if(pvFresh()){const url=PV.url;if(v.dataset.u!==url){v.dataset.u=url;v.src=url}v.playbackRate=1;if(Math.abs(v.currentTime-TL)>.12||!playing)v.currentTime=TL;v.style.visibility="visible";gp.style.display="none";curKey="pv";wasFresh=true;if(playing)v.play();else v.pause();return}
  if(c&&c.kind==="video"){const seg=segAt(c,TL),cl=S.seq[c.idx];
   if(seg&&(seg.kind==="vid"||seg.kind==="frz")){const url=mediaURL(cl.media);if(v.dataset.u!==url){v.dataset.u=url;v.src=url}
    const st=seg.s0+(seg.kind==="vid"?(TL-seg.t0)*c.sp:0);v.playbackRate=c.sp;if(Math.abs(v.currentTime-st)>.15||!playing)v.currentTime=st;
@@ -55,7 +67,7 @@ function play(){if(!PLAN||!PLAN.total)return;if(TL>=PLAN.total-.05)TL=0;playing=
 function stop(){playing=false;v.pause();$("#pp").textContent="Play";autoFx()}
 $("#pp").onclick=()=>playing?stop():play();
 function loop(now){
- if(S&&PLAN&&playing){const dt=(now-last)/1000;last=now;const c=clipAt(TL),seg=c&&segAt(c,TL),key=c?(seg?c.idx+":"+seg.t0:c.idx+":g"):"";let driven=false;
+ if(S&&PLAN&&playing){if(pvFresh()){TL=v.currentTime;if(v.ended||TL>=PLAN.total-.03)stop();ui();requestAnimationFrame(loop);return}const dt=(now-last)/1000;last=now;const c=clipAt(TL),seg=c&&segAt(c,TL),key=c?(seg?c.idx+":"+seg.t0:c.idx+":g"):"";let driven=false;
   if(c&&c.kind==="video"&&seg&&seg.kind==="vid"&&key===curKey&&!v.paused&&v.readyState>=2){const pred=seg.t0+(v.currentTime-seg.s0)/c.sp;if(Math.abs(pred-(TL+dt))<.4){TL=pred;driven=true}}
   if(!driven)TL+=dt;
   const c2=clipAt(TL),s2=c2&&segAt(c2,TL),k2=c2?(s2?c2.idx+":"+s2.t0:c2.idx+":g"):"";if(k2!==curKey)place(TL);
@@ -67,7 +79,7 @@ requestAnimationFrame(loop);
 let fxBusy=false;
 function clearFx(){$("#fi").hidden=true;FM=null;btns()}
 function btns(){$("#bf").classList.toggle("on",FM==="fx");$("#bm").classList.toggle("on",FM==="mask");$("#bb").classList.toggle("on",FM==="before")}
-function autoFx(){clearTimeout(fxT);if(!$("#auto").checked||playing){if(FM)clearFx();return}fxT=setTimeout(()=>showFrame("fx",true),650)}
+function autoFx(){schedulePreview()}
 async function showFrame(kind,quiet){
  if(kind==null){clearFx();return}if(fxBusy&&quiet)return;fxBusy=true;
  if(!quiet)toast(kind==="mask"?"Liczę maskę…":"Renderuję klatkę…",0);
@@ -75,18 +87,18 @@ async function showFrame(kind,quiet){
   if(!r.ok){toast("Błąd: "+(await r.json()).error,12000);return}
   const note=r.headers.get("X-Note"),fi=$("#fi");fi.src=URL.createObjectURL(await r.blob());fi.hidden=false;FM=kind;btns();
   if(note)toast(note,12000);else if(!quiet)$("#toast").style.display="none"}finally{fxBusy=false}}
-$("#bf").onclick=()=>showFrame(FM==="fx"?null:"fx");$("#bm").onclick=()=>showFrame(FM==="mask"?null:"mask");$("#bb").onclick=()=>showFrame(FM==="before"?null:"before");$("#fi").onclick=clearFx;
-$("#auto").onchange=()=>autoFx();
+$("#bf").onclick=()=>{PV=null;wasFresh=false;badge("renderuję podgląd…");if(!playing)place(TL);schedulePreview(true)};$("#bm").onclick=()=>showFrame(FM==="mask"?null:"mask");$("#bb").onclick=()=>showFrame(FM==="before"?null:"before");$("#fi").onclick=clearFx;
+$("#auto").onchange=()=>schedulePreview();$("#pvq").onchange=()=>{PV=null;wasFresh=false;if(!playing)place(TL);schedulePreview(true)};
 
 /* ---------- nakladki podgladu (napisy / slowa-klucze) ---------- */
 function ui(){
  if(!S||!PLAN)return;const st=INFO.styles.find(s=>s.id===S.style),cap=$("#cap"),gh=$("#ghost"),cc=S.cap||{};
  $("#tm").textContent=TL.toFixed(1)+" / "+PLAN.total.toFixed(1);$("#ph").style.left=TL*pps+"px";
- let h="";if(cc.on!==false){const ch=PLAN.chunks.find(c=>TL>=c.t0&&TL<c.t1);if(ch){const ws=PLAN.words.filter(w=>w.s>=ch.t0-.01&&w.e<=ch.t1+.3),a=ws.filter(w=>w.s<=TL).length-1;
+ let h="";if(cc.on!==false&&!pvFresh()){const ch=PLAN.chunks.find(c=>TL>=c.t0&&TL<c.t1);if(ch){const ws=PLAN.words.filter(w=>w.s>=ch.t0-.01&&w.e<=ch.t1+.3),a=ws.filter(w=>w.s<=TL).length-1;
   h=ws.map((w,i)=>`<span style="color:${i===a?(cc.hl||st.hl):(cc.color||st.color)}">${esc((cc.upper??st.upper)?w.w.toUpperCase():w.w)}</span>`).join(" ")}}
  cap.innerHTML=h;cap.style.top=((cc.y??.74)*100)+"%";
  const k=PLAN.keys.find(k=>TL>=k.t0&&TL<=k.t1),km=(S.key&&S.key.place)||st.kmode;
- if(k){gh.style.display="block";gh.style.top=((S.key?.ky??st.ky)*100)+"%";gh.style.color=S.key?.color||(st.kcolor==="#18181c"?"#fff":st.kcolor);gh.textContent=k.text}else gh.style.display="none";
+ if(k&&!pvFresh()){gh.style.display="block";gh.style.top=((S.key?.ky??st.ky)*100)+"%";gh.style.color=S.key?.color||(st.kcolor==="#18181c"?"#fff":st.kcolor);gh.textContent=k.text}else gh.style.display="none";
  const now=PLAN.words.findIndex(w=>TL>=w.s&&TL<w.e);document.querySelector(".w.now")?.classList.remove("now");
  if(now>=0){const w=PLAN.words[now],e=document.querySelector(`.w[data-i="${w.i}"][data-m="${w.mid}"]`);e?.classList.add("now")}
  if(playing){const tl=$("#tl"),x=TL*pps;if(x>tl.scrollLeft+tl.clientWidth-40||x<tl.scrollLeft)tl.scrollLeft=x-80}
@@ -147,7 +159,7 @@ addEventListener("keydown",e=>{if(!S||e.target.isContentEditable||/INPUT|SELECT|
  if(e.code==="Space"){e.preventDefault();playing?stop():play()}
  else if(k==="s"&&!e.ctrlKey)splitAt();else if(k==="d"&&!e.ctrlKey)dupSel();
  else if(e.key==="Delete"||e.key==="Backspace"){if(RTAB==="tx"&&wsel.size)wordAct("del");else delSel()}
- else if(k==="k")wordAct("key");else if(k==="x")wordAct("cut");
+ else if(k==="k")wordAct("key");else if(k==="x")wordAct("cut");else if(k==="e")openWordEdit();
  else if(e.key==="ArrowLeft")seek(TL-(e.shiftKey?1:1/30));else if(e.key==="ArrowRight")seek(TL+(e.shiftKey?1:1/30))});
 /* ---------- pola formularzy (delegacja) ---------- */
 function applyField(el,final){

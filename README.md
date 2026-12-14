@@ -33,3 +33,9 @@ Menu **Marka**: paleta (zmiana koloru przekolorowuje szablony używające „kol
 - „127.0.0.1 refused to connect” oznaczało start okna przed serwerem lub błąd przy starcie. Wersja 2.0.1 najpierw uruchamia serwer, czeka aż odpowie, a przy błędzie pokazuje okno z komunikatem.
 - Pełny log: `%USERPROFILE%\FancyEditStudio\log.txt`.
 - Okno aplikacji wymaga Microsoft Edge WebView2 (Windows 10/11). Bez niego aplikacja otworzy się w przeglądarce pod adresem pokazanym w logu (zwykle http://127.0.0.1:8765).
+
+## Zmiany w 2.0.2
+- **Eksport:** gotowe pliki zapisują się automatycznie w `Wideo\FancyEdit` (lub `%USERPROFILE%\FancyEditStudio\exports`), a okno Zadania pokazuje ścieżkę i przycisk „Pokaż w folderze”. SRT/VTT i okładka też trafiają do tego folderu. Naprawiono błąd miksu dźwięku przy dodanej muzyce oraz dodano czytelne komunikaty błędów kodowania.
+- **Podgląd z efektami:** pełny podgląd (tło, napisy, grafiki, przejścia, dźwięk) renderowany w tle z lekkich proxy i odtwarzany w oknie; odświeża się sam po zmianach.
+- **Edycja słowa:** kliknij słowo w transkrypcie i naciśnij **E** (albo dwuklik) – okienko do poprawy.
+- **Pomoc:** przewodnik krok po kroku przy pierwszym uruchomieniu oraz pełna instrukcja pod przyciskiem Pomoc.

@@ -52,8 +52,8 @@ class Eng:
         try: cv2.grabCut(s, gm, None, np.zeros((1,65)), np.zeros((1,65)), 2, cv2.GC_INIT_WITH_MASK)
         except cv2.error: pass
         self.prev = ((gm == cv2.GC_FGD) | (gm == cv2.GC_PR_FGD)).astype(np.float32); return self.prev
-    def mask_frame(self, bgr):
-        h, w = bgr.shape[:2]; sc = self.long()/max(h, w)
+    def mask_frame(self, bgr, long=None):
+        h, w = bgr.shape[:2]; sc = (long or self.long())/max(h, w)
         return self.predict(cv2.resize(bgr, (max(2, int(w*sc)), max(2, int(h*sc))), interpolation=cv2.INTER_AREA))
 
 _E = {}

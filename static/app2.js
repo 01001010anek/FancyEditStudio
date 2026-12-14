@@ -142,16 +142,27 @@ function renderRight(){$$("#rtabs button").forEach(b=>b.classList.toggle("on",b.
 function rTx(){const mid=curMedia();if(!mid)return '<p class="mu">Brak klipu wideo. Zaimportuj nagranie.</p>';const m=S.media[mid],vm=vmedia();
  return `${vm.length>1?`<div class="tb"><select id="trm">${vm.map(([k,x])=>`<option value="${k}" ${k===mid?"selected":""}>${esc(x.name)}</option>`).join("")}</select></div>`:""}
  <div class="tb">${ACTB("transcribe","","Transkrybuj","pri")}${ACTB("pastetext","","Wklej tekst")}${ACTB("autokeys","","Auto ★")}${ACTB("fillers","","yyy/eee")}${ACTB("takes","","Powtórki")}</div>
- <div class="tb"><button class="btn sm" data-wa="key">Klucz</button><button class="btn sm" data-wa="cut">Wytnij</button><button class="btn sm" data-wa="merge">Scal</button><button class="btn sm" data-wa="del">Usuń</button></div>
+ <div class="tb"><button class="btn sm" data-wa="edit">Edytuj (E)</button><button class="btn sm" data-wa="key">Klucz</button><button class="btn sm" data-wa="cut">Wytnij</button><button class="btn sm" data-wa="merge">Scal</button><button class="btn sm" data-wa="del">Usuń</button></div>
  <div id="words">${m.words.length?m.words.map((w,i)=>`<span class="w${w.key?" key":""}${w.cut?" cut":""}${wsel.has(i)?" sel":""}${src2tl(mid,(w.s+w.e)/2)==null&&!w.cut?" out":""}" data-i="${i}" data-m="${mid}">${esc(w.w)}</span> `).join(""):'<span class="mu">Brak transkryptu. Kliknij „Transkrybuj” (najpierw pobierz model w menu Modele) albo „Wklej tekst”.</span>'}</div>
- <div class="mu" style="margin-top:8px">klik = skocz · shift = zakres · dwuklik = popraw · K klucz · X wytnij · Del usuń</div>`}
+ <div class="mu" style="margin-top:8px">klik = skocz · <b>E</b> lub dwuklik = edytuj w okienku · shift = zakres · K klucz · X wytnij · Del usuń</div>`}
 document.addEventListener("change",e=>{if(e.target.id==="trm"){TRM=e.target.value;renderRight()}});
 document.addEventListener("click",e=>{const b=e.target.closest("[data-wa]");if(b)return wordAct(b.dataset.wa);const w=e.target.closest(".w");if(!w)return;
  const i=+w.dataset.i,mid=w.dataset.m,m=S.media[mid];if(e.shiftKey&&anchor!=null){wsel=new Set();for(let k=Math.min(anchor,i);k<=Math.max(anchor,i);k++)wsel.add(k)}else if(e.ctrlKey||e.metaKey){wsel.has(i)?wsel.delete(i):wsel.add(i);anchor=i}else{wsel=new Set([i]);anchor=i}
  const t=src2tl(mid,(m.words[i].s+m.words[i].e)/2);if(t!=null&&!e.shiftKey)seek(t);renderRight()});
-document.addEventListener("dblclick",e=>{const el=e.target.closest(".w");if(!el)return;const i=+el.dataset.i,m=S.media[el.dataset.m];el.contentEditable=true;el.focus();document.getSelection().selectAllChildren(el);
- const done=()=>{el.contentEditable=false;const t=el.textContent.trim();if(t===m.words[i]?.w)return;snap();if(!t)m.words.splice(i,1);else m.words[i].w=t;wsel.clear();touch();renderRight()};el.onblur=done;el.onkeydown=ev=>{if(ev.key==="Enter"){ev.preventDefault();el.blur()}ev.stopPropagation()}});
-function wordAct(a){const mid=curMedia();if(!mid||!wsel.size)return;const W=S.media[mid].words,ix=[...wsel].sort((x,y)=>x-y);snap();
+document.addEventListener("dblclick",e=>{const el=e.target.closest(".w");if(!el)return;wsel=new Set([+el.dataset.i]);anchor=+el.dataset.i;openWordEdit()});
+let WE=null;
+function openWordEdit(){const mid=curMedia();if(!mid||!wsel.size)return toast("Najpierw kliknij słowo w transkrypcie, potem naciśnij E.");const W=S.media[mid].words,ix=[...wsel].sort((x,y)=>x-y);WE={mid,ix};
+ $("#wtext").value=ix.map(i=>W[i].w).join(" ");$("#wkey").checked=ix.every(i=>W[i].key);$("#wcut").checked=ix.every(i=>W[i].cut);
+ $("#winfo").textContent=ix.length>1?`Zaznaczono ${ix.length} słowa – zapis scali je w jedno.`:`Czas: ${W[ix[0]].s.toFixed(2)}–${W[ix[0]].e.toFixed(2)} s`;
+ $("#wmod").classList.add("on");setTimeout(()=>{$("#wtext").focus();$("#wtext").select()},30)}
+function closeWordEdit(){WE=null;$("#wmod").classList.remove("on")}
+function saveWord(){if(!WE)return;const{mid,ix}=WE,m=S.media[mid],W=m.words,t=$("#wtext").value.trim();snap();
+ if(!t){m.words=W.filter((_,i)=>!ix.includes(i));wsel.clear()}
+ else{const f=W[ix[0]];f.w=t;f.e=W[ix.at(-1)].e;f.key=$("#wkey").checked;f.cut=$("#wcut").checked;if(ix.length>1){m.words=W.filter((_,i)=>!ix.slice(1).includes(i));wsel=new Set([ix[0]])}}
+ closeWordEdit();touch();renderRight()}
+$("#wsave").onclick=saveWord;$("#wcancel").onclick=closeWordEdit;$("#wx").onclick=closeWordEdit;$("#wmod").onclick=e=>{if(e.target.id==="wmod")closeWordEdit()};
+$("#wtext").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();saveWord()}if(e.key==="Escape")closeWordEdit();e.stopPropagation()});
+function wordAct(a){if(a==="edit")return openWordEdit();const mid=curMedia();if(!mid||!wsel.size)return;const W=S.media[mid].words,ix=[...wsel].sort((x,y)=>x-y);snap();
  if(a==="key"||a==="cut"){const on=!ix.every(i=>W[i][a]);ix.forEach(i=>W[i][a]=on)}
  else if(a==="del"){S.media[mid].words=W.filter((_,i)=>!wsel.has(i));wsel.clear()}
  else if(a==="merge"&&ix.length>1){const f=W[ix[0]];f.w=ix.map(i=>W[i].w).join(" ");f.e=W[ix.at(-1)].e;f.key=ix.some(i=>W[i].key);f.cut=false;S.media[mid].words=W.filter((_,i)=>!ix.slice(1).includes(i));wsel=new Set([ix[0]])}
@@ -193,7 +204,7 @@ const reproxy=async()=>{setCanvas();toast("Odświeżam podglądy…",0);try{cons
 
 /* ---------- okna dialogowe ---------- */
 let MOD=null,modT=null;
-function openModal(n){MOD=n;$("#mod").classList.add("on");$("#mb").innerHTML='<p class="mu">Ładuję…</p>';$("#mt").textContent={proj:"Projekty",jobs:"Zadania",models:"Modele",brand:"Marka",exp:"Eksport"}[n];renderModal();clearInterval(modT);if(n==="models"||n==="jobs")modT=setInterval(renderModal,900)}
+function openModal(n){MOD=n;$("#mod").classList.add("on");$("#mb").innerHTML='<p class="mu">Ładuję…</p>';$("#mt").textContent={proj:"Projekty",jobs:"Zadania",models:"Modele",brand:"Marka",exp:"Eksport",help:"Instrukcja obsługi"}[n];renderModal();clearInterval(modT);if(n==="models"||n==="jobs")modT=setInterval(renderModal,900)}
 function closeModal(){MOD=null;$("#mod").classList.remove("on");clearInterval(modT)}
 async function renderModal(){const b=$("#mb");if(MOD==="models"){const ms=await J("/api/models");if(MOD!=="models")return;const mb=x=>(x/1048576).toFixed(x>1e8?0:1);let g="";
   for(const m of ms){if(m.group!==g){g=m.group;b.insertAdjacentHTML("beforeend","")}}
@@ -201,12 +212,13 @@ async function renderModal(){const b=$("#mb");if(MOD==="models"){const ms=await 
    return `<div class="card"><div class="t"><b>${esc(m.name)}</b><span class="mu mono">${m.state==="ready"?"gotowy":m.state==="downloading"?`${mb(m.done)} / ${mb(total)} MB · ${(m.speed/1048576).toFixed(1)} MB/s · ETA ${m.speed>0?Math.round((total-m.done)/m.speed):"…"} s`:m.state==="paused"?`wstrzymany ${mb(m.done)} MB`:m.state==="error"?"błąd":"~"+m.approx+" MB"}</span></div><div class="mu">${esc(m.note)}${m.err?" · "+esc(m.err):""}</div>
    ${m.state!=="none"||m.done?`<div class="pbar"><i style="width:${Math.min(100,pr*100)}%"></i></div>`:""}<div class="tb" style="margin:8px 0 0">${m.state==="none"||m.state==="error"?ACTB("mdl",m.id+"|download",m.done?"Wznów":"Pobierz","pri"):""}${m.state==="paused"?ACTB("mdl",m.id+"|download","Wznów","pri"):""}${m.state==="downloading"?ACTB("mdl",m.id+"|pause","Pauza"):""}${m.state==="downloading"||m.state==="paused"?ACTB("mdl",m.id+"|cancel","Anuluj"):""}${m.state==="ready"?ACTB("mdl",m.id+"|delete","Usuń"):""}</div></div>`}).join("")).join("")}
  else if(MOD==="jobs"){JOBS=await J("/api/jobs");b.innerHTML=JOBS.length?JOBS.map(j=>`<div class="card"><div class="t"><b>${esc(j.title)}</b><span class="mu mono">${{queued:"w kolejce",run:Math.round(j.p*100)+"%",done:"gotowe",error:"błąd",canceled:"anulowane"}[j.state]}</span></div>${j.state==="run"||j.state==="queued"?`<div class="pbar"><i style="width:${j.p*100}%"></i></div>`:""}<div class="mu">${esc(j.msg)}${j.note?" · "+esc(j.note):""}</div>
-   <div class="tb" style="margin:8px 0 0">${j.state==="run"||j.state==="queued"?ACTB("jcancel",j.id,"Anuluj"):""}${j.state==="done"&&j.res&&j.res.name?`<a class="btn sm pri" href="/api/download/${S.id}/${encodeURIComponent(j.res.name)}">Pobierz ${esc(j.res.name)}</a>`:""}</div></div>`).join(""):'<p class="mu">Brak zadań.</p>'}
+   <div class="tb" style="margin:8px 0 0">${j.state==="run"||j.state==="queued"?ACTB("jcancel",j.id,"Anuluj"):""}${j.state==="done"&&j.res&&j.res.path?`<div class="mu mono" style="width:100%;word-break:break-all">${esc(j.res.path)}</div>${ACTB("reveal",j.res.path,"Pokaż w folderze","pri")}<a class="btn sm" href="/api/export_file/${encodeURIComponent(j.res.name)}">Pobierz kopię</a>`:""}</div></div>`).join(""):'<p class="mu">Brak zadań.</p>'}
  else if(MOD==="proj"){const ps=await J("/api/projects");b.innerHTML=`<div class="row"><span>Nowy projekt</span><span class="sw">${`<input type="text" id="npn" placeholder="Nazwa">`}<select id="npc">${INFO.canvas.map(c=>`<option>${c}</option>`).join("")}</select>${ACTB("newp","","Utwórz","pri")}</span></div><h4>Twoje projekty</h4>${ps.map(p=>`<div class="card"><div class="t"><b>${esc(p.name)}</b><span class="mu">${p.clips} klipów</span></div><div class="tb" style="margin:8px 0 0">${ACTB("openp",p.id,"Otwórz","pri")}${ACTB("delp",p.id,"Usuń")}</div></div>`).join("")||'<p class="mu">Brak projektów.</p>'}`}
- else if(MOD==="brand")renderBrand();else if(MOD==="exp")renderExport()}
+ else if(MOD==="brand")renderBrand();else if(MOD==="exp")renderExport();else if(MOD==="help")b.innerHTML=MANUAL}
 Object.assign(ACT,{mdl:a=>{const[id,ac]=a.split("|");J(`/api/models/${id}/${ac}`,{}).then(renderModal)},jcancel:id=>J(`/api/job/${id}/cancel`,{}),
  newp:async()=>{await newProject($("#npn").value,$("#npc").value);closeModal()},openp:async id=>{await load(id);closeModal()},delp:async id=>{if(!confirm("Usunąć projekt?"))return;await fetch("/api/project/"+id,{method:"DELETE"});if(id===S.id)await newProject();renderModal()}});
-async function pollJobs(){try{JOBS=await J("/api/jobs");const n=JOBS.filter(j=>j.state==="run"||j.state==="queued").length;$("#jb").textContent=n;if(TAB==="osoba"&&n&&!document.activeElement?.closest("#panel"))$("#mst")&&($("#mst").innerHTML=maskCards())}catch(e){}setTimeout(pollJobs,1200)}
+const NOTI=new Set();
+async function pollJobs(){try{JOBS=await J("/api/jobs");for(const jb of JOBS){if(jb.kind==="render"&&!NOTI.has(jb.id)&&(jb.state==="done"||jb.state==="error")){NOTI.add(jb.id);if(jb.state==="done")toast("Eksport gotowy: "+jb.res.path,15000);else toast("Eksport nie powiódł się: "+jb.msg,20000)}}const n=JOBS.filter(j=>j.state==="run"||j.state==="queued").length;$("#jb").textContent=n;if(TAB==="osoba"&&n&&!document.activeElement?.closest("#panel"))$("#mst")&&($("#mst").innerHTML=maskCards())}catch(e){}setTimeout(pollJobs,1200)}
 
 /* ---------- marka ---------- */
 let brT=null;function saveBrand(){clearTimeout(brT);brT=setTimeout(()=>J("/api/brand",BRAND),400)}
@@ -236,11 +248,57 @@ const EXS={sel:new Set(["reels"]),a:"",b:""};
 function renderExport(){$("#mb").innerHTML=`<h4>Formaty eksportu</h4>${INFO.exports.map(x=>ROW(esc(x.name),`<input type="checkbox" data-ex="${x.id}" ${EXS.sel.has(x.id)?"checked":""}>`)).join("")}
  <h4>Zakres (opcjonalnie)</h4>${ROW("Od (s)",`<input type="number" step="0.1" id="exa" value="${EXS.a}" placeholder="0">`)}${ROW("Do (s)",`<input type="number" step="0.1" id="exb" value="${EXS.b}" placeholder="${PLAN.total.toFixed(1)}">`)}<div class="tb">${ACTB("exin","","Ustaw „od” z kursora")}${ACTB("exout","","Ustaw „do” z kursora")}</div>
  <div class="tb" style="margin-top:12px">${ACTB("exgo","","Eksportuj MP4","pri")}${ACTB("exprev","","Podgląd 540p")}</div>
- <h4>Dodatki</h4><div class="tb">${ACTB("exsrt","srt","Napisy SRT")}${ACTB("exsrt","vtt","Napisy VTT")}${ACTB("excover","","Okładka PNG z kursora")}</div><p class="mu">Czas eksportu zależy od długości, rozdzielczości i policzonej maski. Postęp zobaczysz w Zadaniach.</p>`}
+ <h4>Dodatki</h4><div class="tb">${ACTB("exsrt","srt","Napisy SRT")}${ACTB("exsrt","vtt","Napisy VTT")}${ACTB("excover","","Okładka PNG z kursora")}</div><p class="mu">Pliki zapisują się w folderze: <span class="mono">${esc(INFO.export_dir)}</span> (po zakończeniu pokażę je w Zadaniach).</p><p class="mu">Czas eksportu zależy od długości, rozdzielczości i policzonej maski. Postęp zobaczysz w Zadaniach.</p>`}
 document.addEventListener("change",e=>{const el=e.target;if(el.dataset?.ex){el.checked?EXS.sel.add(el.dataset.ex):EXS.sel.delete(el.dataset.ex)}if(el.id==="exa")EXS.a=el.value;if(el.id==="exb")EXS.b=el.value});
 const exRange=()=>EXS.a!==""||EXS.b!==""?[+(EXS.a||0),+(EXS.b||PLAN.total)]:null;
 Object.assign(ACT,{exin:()=>{EXS.a=TL.toFixed(1);renderExport()},exout:()=>{EXS.b=TL.toFixed(1);renderExport()},
- exgo:async()=>{if(!EXS.sel.size)return toast("Wybierz format.");await J("/api/project/"+S.id,S);const r=await J("/api/render/"+S.id,{project:S,presets:[...EXS.sel],range:exRange()});toast("Eksport w kolejce.");openModal("jobs")},
+ exgo:async()=>{if(!EXS.sel.size)return toast("Wybierz format.");await J("/api/project/"+S.id,S);const r=await J("/api/render/"+S.id,{project:S,presets:[...EXS.sel],range:exRange()});toast("Eksport w kolejce. Gotowe pliki zapiszą się w: "+INFO.export_dir,9000);openModal("jobs")},
  exprev:async()=>{await J("/api/project/"+S.id,S);await J("/api/render/"+S.id,{project:S,preview:true,presets:["reels"],range:exRange()});openModal("jobs")},
- exsrt:async f=>{const t=await(await fetch(`/api/srt/${S.id}?fmt=${f}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(S)})).text();const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"text/plain"}));a.download=S.name+"."+f;a.click()},
- excover:async()=>{const r=await fetch(`/api/cover/${S.id}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({project:S,t:TL})});const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());a.download=S.name+"_okladka.png";a.click()}});
+ exsrt:async f=>{const r=await J(`/api/save_text/${S.id}?fmt=${f}`,S);toast("Zapisano: "+r.path,9000)},reveal:p=>J("/api/reveal",{path:p}),
+ excover:async()=>{const r=await J(`/api/cover/${S.id}?save=1`,{project:S,t:TL});toast("Zapisano okładkę: "+r.path,9000)}});
+
+/* ---------- instrukcja ---------- */
+const MANUAL=`<div class="man"><div class="tb"><button class="btn pri" data-act="tour">Uruchom przewodnik krok po kroku</button></div>
+<h5>Szybki start</h5><ol><li><b>Modele</b> (góra): pobierz Whisper „small” (transkrypcja) i U²-Net albo Robust Video Matting (wycinanie osoby). Są paski postępu, pauza i wznawianie.</li>
+<li><b>Importuj</b> nagranie (lub upuść plik w zakładce Media). Pierwszy klip trafia na oś sam.</li><li><b>Osoba</b> → „Wytnij osobę na całym klipie”. Liczy się raz i jest zapamiętane.</li>
+<li><b>Look</b> → wybierz preset albo ustaw tło, cień, kolory.</li><li><b>Napisy</b> → „Transkrybuj”, popraw słowa, zaznacz słowa-klucze.</li><li><b>Grafiki</b> → dodaj pop-upy, CTA, tierlistę, plansze.</li><li><b>Eksport</b> → wybierz format(y) i zakres.</li></ol>
+<h5>Podgląd</h5><p>Okno pokazuje <b>podgląd z efektami</b>: lekką wersję całego filmu (360p lub 540p) renderowaną w tle po każdej zmianie (po ok. 2 s bezczynności). Gdy podgląd jest nieaktualny, widzisz uproszczony odtwarzacz z samymi napisami. „Odśwież podgląd” wymusza render. „Maska” pokazuje czarno-białą maskę osoby, „Przed/po” klatkę bez looku. Bez policzonej maski podgląd używa szybkiej, mniej dokładnej maski.</p>
+<h5>Transkrypt</h5><ul><li><b>Klik</b> w słowo = skok do niego. <b>E</b> (albo dwuklik) = okienko do poprawienia słowa (Enter zapisuje, Esc anuluje).</li><li><b>K</b> = słowo-klucz (wielki napis, domyślnie za głową). <b>X</b> = wytnij słowo z filmu. <b>Del</b> = usuń słowo z transkryptu. <b>Shift+klik</b> = zakres; „Scal” łączy słowa.</li>
+<li>„yyy/eee” zaznacza wypełniacze do wycięcia, „Powtórki” wykrywa wcześniejsze podejścia do tego samego zdania (heurystyka), „Auto ★” proponuje słowa-klucze. Wszystko cofniesz Ctrl+Z.</li><li>Słownik poprawek (Napisy) zamienia stałe pomyłki Whispera, np. „na stuwe” → „na 100”.</li></ul>
+<h5>Osoba i tło</h5><p>Silniki: U²-Net (dokładny, wolniejszy), Robust Video Matting (stabilny i szybki), GrabCut (bez modelu, słaby). „Krawędź” zwęża lub poszerza maskę, „Miękkość” rozmywa brzeg. Pędzel poprawek: włącz, maluj po podglądzie (dodaj/usuń osobę). Tło „Zostaw” wycina osobę tylko pod napisy za głową.</p>
+<h5>Napisy i słowa-klucze</h5><p>Styl, kolory, font, animacja, wysokość, strefy bezpieczne (omijają interfejs Reels/TikTok), „Omijaj twarz” (wymaga maski), limit znaków na sekundę. Słowa-klucze mogą być za osobą, przed osobą albo na szklanej karcie.</p>
+<h5>Oś czasu</h5><ul><li>Kliknij klip, aby go zaznaczyć; uchwyty na brzegach przycinają. Przeciągnij klip, aby zmienić kolejność. <b>S</b> dzieli klip w miejscu kursora, <b>D</b> duplikuje, <b>Del</b> usuwa.</li><li>Znaczek między klipami = przejście (kliknij, aby zmienić typ i czas). Nakładki (V2) przeciągasz i rozciągasz; przyciągają się do kursora i krawędzi klipów.</li><li>Ctrl+kółko = zoom osi. Klik na linijce = przewijanie. Strzałki ←/→ = klatka (Shift = 1 s).</li></ul>
+<h5>Grafiki i marka</h5><p>Szablony: pop-up, lower third, CTA z logo, statystyka, wykresy, tierlista (z zamianą elementu na tekst, np. powe.edu.pl), kroki, plansze tytułowa i końcowa, licznik, wskaźniki, naklejka. Menu <b>Marka</b>: paleta kolorów (zmiana przekolorowuje szablony używające „kolorów marki”), logo SVG/PNG/JPG (SVG z edycją kolorów), własne fonty.</p>
+<h5>Dźwięk i eksport</h5><p>Odszumianie lekkie jest domyślne (bez metalicznego brzmienia). Normalizacja −14 LUFS, ducking muzyki pod głos, whoosh/pop przy przejściach i grafikach. Eksport: kilka formatów naraz, zakres od–do, napisy SRT/VTT, okładka PNG z klatki pod kursorem. Postęp zadań w oknie <b>Zadania</b>.</p>
+<h5>Skróty</h5><p><kbd>Spacja</kbd> odtwarzanie · <kbd>S</kbd> podziel · <kbd>D</kbd> duplikuj · <kbd>Del</kbd> usuń · <kbd>K</kbd> klucz · <kbd>X</kbd> wytnij · <kbd>E</kbd> edytuj słowo · <kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd> cofnij/ponów · <kbd>←</kbd><kbd>→</kbd> klatka</p>
+<h5>Problemy</h5><ul><li>Log: <code>%USERPROFILE%\FancyEditStudio\log.txt</code>. Brak ffmpeg → użyj wersji .exe (ma go w środku). Brak okna → zainstaluj Microsoft Edge WebView2 (aplikacja otworzy się też w przeglądarce).</li><li>Transkrypcja nie startuje → pobierz model w menu Modele. Wycinanie wolne → policz maskę raz, wybierz RVM albo niższą jakość maski.</li></ul></div>`;
+
+/* ---------- przewodnik przy pierwszym uruchomieniu ---------- */
+const TOUR=[
+ {t:"Witaj w FancyEdit 2.0",p:"Krótki przewodnik pokaże, od czego zacząć. Zajmie około minuty. Możesz go pominąć i wrócić do niego przyciskiem Pomoc."},
+ {s:"[data-m=models]",t:"1. Modele",p:"Zacznij tutaj: pobierz Whisper (transkrypcja) i model wycinania osoby. Pobieranie ma pasek postępu, pauzę i wznawianie."},
+ {s:"#bimp",t:"2. Importuj",p:"Dodaj nagranie, zdjęcia albo muzykę. Pierwszy film trafia od razu na oś czasu."},
+ {s:"#tabs",t:"3. Zakładki pracy",p:"Media, Osoba (wycinanie), Look (tło i kolory), Napisy, Grafiki (szablony), Dźwięk. Idź po kolei od lewej do prawej."},
+ {tab:"osoba",s:"#panel",t:"Osoba",p:"„Wytnij osobę na całym klipie” liczy maskę raz. Potem zmiana tła, cień i napisy za głową są szybkie."},
+ {tab:"look",s:"#panel",t:"Look",p:"Presety looku, tło (kolor, gradient, obraz, wideo, rozmycie), korekta kolorów osobno dla osoby i tła, LUT."},
+ {tab:"napisy",s:"#panel",t:"Napisy",p:"Styl i kolory napisów, słowa-klucze za głową, transkrypcja, słownik poprawek."},
+ {tab:"grafiki",s:"#panel",t:"Grafiki",p:"Pop-upy, CTA z logo, tierlista, wykresy i plansze. „Reel matura” składa gotowy układ jednym kliknięciem."},
+ {s:"#vw",t:"Podgląd z efektami",p:"To lekka wersja całego filmu z tłem, napisami, grafikami i dźwiękiem. Odświeża się sama po zmianach (ok. 2 s)."},
+ {s:".ctl",t:"Sterowanie podglądem",p:"Odśwież podgląd, jakość 360p/540p, „Maska” (czarno-biała maska osoby), „Przed/po”. Spacja = odtwarzanie."},
+ {s:"#rbody",t:"Transkrypt",p:"Kliknij słowo, potem naciśnij E, żeby je poprawić w okienku. K = słowo-klucz, X = wytnij, Del = usuń."},
+ {s:"#tl",t:"Oś czasu",p:"S dzieli klip, D duplikuje, przeciągaj klipy i nakładki, uchwyty przycinają. Znaczek między klipami zmienia przejście. Ctrl+kółko = zoom."},
+ {s:"[data-m=exp]",t:"Eksport",p:"Wybierz kilka formatów naraz, zakres, SRT/VTT i okładkę. Postęp zobaczysz w oknie Zadania."},
+ {s:"[data-m=help]",t:"Gotowe",p:"Pełna instrukcja i ten przewodnik są zawsze pod przyciskiem Pomoc."}];
+let TI=0;
+function tourShow(i){TI=clamp(i,0,TOUR.length-1);const st=TOUR[TI];if(st.tab&&TAB!==st.tab){TAB=st.tab;renderTabs();renderPanel()}
+ const el=st.s?document.querySelector(st.s):null,sh=$("#tshade"),card=$("#tcard");$("#tt").textContent=st.t;$("#tp").textContent=st.p;$("#tn").textContent=(TI+1)+"/"+TOUR.length;
+ $("#tprev").style.visibility=TI?"visible":"hidden";$("#tnext").textContent=TI===TOUR.length-1?"Zakończ":"Dalej";$("#tnoshow").style.display=TI===TOUR.length-1?"flex":"none";
+ if(el){const r=el.getBoundingClientRect();Object.assign(sh.style,{left:r.left-4+"px",top:r.top-4+"px",width:r.width+8+"px",height:r.height+8+"px",display:"block"});
+  let x=r.right+16,y=r.top;if(x+350>innerWidth)x=Math.max(12,r.left-356);if(x<0||x+350>innerWidth){x=clamp(r.left,12,innerWidth-352);y=r.bottom+16}if(y+230>innerHeight)y=Math.max(12,innerHeight-250);card.style.left=x+"px";card.style.top=y+"px"}
+ else{Object.assign(sh.style,{left:"50%",top:"50%",width:"0px",height:"0px"});card.style.left=(innerWidth/2-170)+"px";card.style.top=(innerHeight/2-120)+"px"}}
+function startTour(){closeModal();$("#tour").hidden=false;$("#tnc").checked=true;tourShow(0)}
+function endTour(){$("#tour").hidden=true;if($("#tnc").checked)localStorage.setItem("fe_tour_v2","1")}
+function startTourIfFirst(){if(!localStorage.getItem("fe_tour_v2")&&$("#tour").hidden)setTimeout(startTour,700)}
+$("#tnext").onclick=()=>TI===TOUR.length-1?endTour():tourShow(TI+1);$("#tprev").onclick=()=>tourShow(TI-1);$("#tskip").onclick=endTour;
+addEventListener("keydown",e=>{if(!$("#tour").hidden){if(e.key==="Escape")endTour();else if(e.key==="ArrowRight"||e.key==="Enter")$("#tnext").click();else if(e.key==="ArrowLeft")tourShow(TI-1);e.stopPropagation()}},true);
+Object.assign(ACT,{tour:()=>startTour()});

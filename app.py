@@ -21,7 +21,18 @@ try:
 except Exception:
     import traceback; crash(traceback.format_exc())
 
-PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.0"
+PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.0.2"
+_V = os.path.join(os.path.expanduser("~"), "Videos")
+EXPORT = os.path.join(_V, "FancyEdit") if os.path.isdir(_V) else os.path.join(USER, "exports"); os.makedirs(EXPORT, exist_ok=True)
+import re
+def safe(n): return (re.sub(r"[^\w.\- ]", "_", n or "film").strip().replace(" ", "_")[:60]) or "film"
+def reveal_path(path):
+    import subprocess
+    try:
+        if os.name == "nt": subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        elif sys.platform == "darwin": subprocess.Popen(["open", "-R", path])
+        else: subprocess.Popen(["xdg-open", os.path.dirname(path)])
+    except Exception: traceback.print_exc()
 app = Flask(__name__, static_folder=os.path.join(HERE, "static"), static_url_path="/static")
 def pdir(pid):
     d = os.path.join(PROJ, os.path.basename(pid))
@@ -32,12 +43,12 @@ def jsave(pid, P): json.dump(P, open(os.path.join(pdir(pid), "project.json"), "w
 def P_of(a, pid): return a.get("project") or jload(pid)
 
 # ------------------------------------------------------------------ kolejka zadan
-JOBS, Q = {}, queue.Queue()
+JOBS, Q, Q2 = {}, queue.Queue(), queue.Queue()
 def submit(kind, title, fn):
-    jid = uuid.uuid4().hex[:10]; JOBS[jid] = dict(id=jid, kind=kind, title=title, state="queued", p=0.0, msg="", res=None, note="", cancel=False, t=time.time()); Q.put((jid, fn)); return jid
-def worker():
+    jid = uuid.uuid4().hex[:10]; JOBS[jid] = dict(id=jid, kind=kind, title=title, state="queued", p=0.0, msg="", res=None, note="", cancel=False, t=time.time()); (Q2 if kind == "preview" else Q).put((jid, fn)); return jid
+def worker(q):
     while True:
-        jid, fn = Q.get(); j = JOBS[jid]
+        jid, fn = q.get(); j = JOBS[jid]
         if j["cancel"]: j["state"] = "canceled"; continue
         j["state"] = "run"
         def cb(p, msg=None):
@@ -47,9 +58,9 @@ def worker():
         except Exception as e:
             traceback.print_exc(); j["state"] = "canceled" if j["cancel"] else "error"
             j["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
-threading.Thread(target=worker, daemon=True).start()
+threading.Thread(target=worker, args=(Q,), daemon=True).start(); threading.Thread(target=worker, args=(Q2,), daemon=True).start()
 @app.get("/api/jobs")
-def jobs(): return jsonify(sorted(JOBS.values(), key=lambda j: -j["t"])[:40])
+def jobs(): return jsonify(sorted((j for j in JOBS.values() if j["kind"] != "preview"), key=lambda j: -j["t"])[:40])
 @app.get("/api/job/<jid>")
 def job(jid): return jsonify(JOBS.get(jid) or dict(state="error", msg="brak zadania"))
 @app.post("/api/job/<jid>/cancel")
@@ -68,7 +79,7 @@ def info():
     except Exception: prov = []
     fonts = ["Poppins"]+sorted(f for f in os.listdir(fe_core.FONTS) if f.lower().endswith((".ttf", ".otf")))
     return jsonify(version=VERSION, ffmpeg=bool(shutil.which("ffmpeg")), providers=prov, styles=fe_core.public_styles(), looks=[dict(id=k, name=v["name"], look=v["look"]) for k, v in R.LOOKS.items()],
-        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS)
+        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], export_dir=EXPORT, canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS)
 
 # ------------------------------------------------------------------ projekty
 def new_project(name, canvas="9:16"):
@@ -167,19 +178,45 @@ def frame(pid):
     except Exception as e: traceback.print_exc(); return jsonify(error=str(e)), 500
 @app.post("/api/render/<pid>")
 def render(pid):
-    a = request.get_json(); P = a["project"]; d = pdir(pid); jl = []; base = os.path.splitext(P.get("name", "film"))[0].replace(" ", "_")
+    a = request.get_json(); P = a["project"]; d = pdir(pid); jl = []; base = safe(os.path.splitext(P.get("name", "film"))[0]); stamp = time.strftime("%H%M%S")
     for preset in (a.get("presets") or ["reels"]):
-        prev = bool(a.get("preview")); name = f"{base}_{preset}{'_podglad' if prev else ''}.mp4"; rng = a.get("range")
-        def work(cb, cancel, preset=preset, name=name, prev=prev, rng=rng):
-            r = R.render(P, d, os.path.join(d, name), preset, prev, rng, cb, cancel); return dict(name=name, **r)
-        jl.append(submit("render", f"Eksport: {R.EXPORTS.get(preset, {}).get('name', 'podgląd') if not prev else 'podgląd 540p'}", work))
-    return jsonify(jobs=jl)
+        prev = bool(a.get("preview")); name = f"{base}_{preset}{'_podglad' if prev else ''}_{stamp}.mp4"; rng = a.get("range"); outdir = d if prev else EXPORT
+        def work(cb, cancel, preset=preset, name=name, prev=prev, rng=rng, outdir=outdir):
+            path = os.path.join(outdir, name); r = R.render(P, d, path, preset, prev, rng, cb, cancel); return dict(name=name, path=path, **r)
+        jid = submit("render", f"Eksport: {R.EXPORTS.get(preset, {}).get('name', 'podgląd') if not prev else 'podgląd 540p'}", work)
+        if any(j["state"] == "run" and j["kind"] != "preview" for j in JOBS.values() if j["id"] != jid): JOBS[jid]["msg"] = "Czeka na zakończenie poprzedniego zadania (np. liczenia maski)."
+        jl.append(jid)
+    return jsonify(jobs=jl, folder=EXPORT)
+@app.post("/api/reveal")
+def reveal(): reveal_path(request.get_json()["path"]); return jsonify(ok=True)
+@app.get("/api/export_file/<path:name>")
+def export_file(name): return send_file(os.path.join(EXPORT, os.path.basename(name)), as_attachment=True)
+@app.post("/api/save_text/<pid>")
+def save_text(pid):
+    P = request.get_json(); fmt = request.args.get("fmt", "srt"); txt = R.srt(P, 30, fmt == "vtt"); path = os.path.join(EXPORT, f"{safe(os.path.splitext(P.get('name','film'))[0])}.{fmt}")
+    open(path, "w", encoding="utf-8").write(txt); reveal_path(path); return jsonify(path=path)
+@app.post("/api/preview/<pid>")
+def preview(pid):
+    a = request.get_json(); P = a["project"]; d = pdir(pid); key = "".join(ch for ch in str(a.get("key", "x")) if ch.isalnum())[:16]; pw = int(a.get("w", 360)); name = f"preview_{key}_{pw}.mp4"
+    for j in JOBS.values():
+        if j["kind"] == "preview" and j["state"] in ("queued", "run"): j["cancel"] = True
+    def work(cb, cancel):
+        out = os.path.join(d, name); tmp = os.path.join(d, "_pv_"+key+".mp4"); rr = R.render(P, d, tmp, "reels", True, None, cb, cancel, pw); os.replace(tmp, out)
+        for f in os.listdir(d):
+            if f.startswith("preview_") and f != name:
+                try: os.remove(os.path.join(d, f))
+                except OSError: pass
+        return dict(name=name, note=rr.get("note", ""))
+    return jsonify(job=submit("preview", "Podgląd z efektami", work), name=name)
 @app.post("/api/srt/<pid>")
 def srt(pid):
     vtt = request.args.get("fmt") == "vtt"; return Response(R.srt(request.get_json(), 30, vtt), mimetype="text/plain; charset=utf-8")
 @app.post("/api/cover/<pid>")
 def cover(pid):
-    a = request.get_json(); return Response(R.cover_png(a["project"], pdir(pid), float(a["t"])), mimetype="image/png")
+    a = request.get_json(); png = R.cover_png(a["project"], pdir(pid), float(a["t"]))
+    if request.args.get("save"):
+        path = os.path.join(EXPORT, f"{safe(os.path.splitext(a['project'].get('name','film'))[0])}_okladka_{time.strftime('%H%M%S')}.png"); open(path, "wb").write(png); reveal_path(path); return jsonify(path=path)
+    return Response(png, mimetype="image/png")
 
 # ------------------------------------------------------------------ modele, marka
 @app.get("/api/models")
@@ -225,7 +262,10 @@ if __name__ == "__main__":
     if not wait_ready(port): crash("Serwer lokalny nie odpowiada na "+url)
     print("FancyEdit Studio działa na", url, flush=True)
     try:
-        import webview; webview.create_window("FancyEdit Studio 2.0", url, width=1560, height=940, min_size=(1200, 720)); webview.start()
+        import webview
+        try: webview.settings["ALLOW_DOWNLOADS"] = True
+        except Exception: pass
+        webview.create_window("FancyEdit Studio 2.0", url, width=1560, height=940, min_size=(1200, 720)); webview.start()
     except Exception:
         import traceback; print("Okno aplikacji niedostępne, otwieram przeglądarkę:\n"+traceback.format_exc(), flush=True)
         webbrowser.open(url)

@@ -164,8 +164,8 @@ def cover(im, W, H):
 
 # ------------------------------------------------------------------ renderer
 class Renderer:
-    def __init__(self, P, pdir, W, H, fps, seq=True, no_look=False):
-        self.P, self.pdir, self.W, self.H, self.fps, self.seq = P, pdir, W, H, fps, seq
+    def __init__(self, P, pdir, W, H, fps, seq=True, no_look=False, proxy=False):
+        self.P, self.pdir, self.W, self.H, self.fps, self.seq, self.proxy = P, pdir, W, H, fps, seq, proxy
         self.tl = build(P, fps); self.cfg = make_cfg(P); self.look = {} if no_look else (P.get("look") or {})
         self.keys = [dict(t0=k["t0"], t1=k["t1"], spr=key_sprite(k["text"], W, H, self.cfg)) for k in self.tl["keys"]]
         self.cx = dict(cfg=self.cfg, chunks=build_chunks(self.tl["words"], self.cfg), capcache={}, capy={})
@@ -174,13 +174,22 @@ class Renderer:
         self.mk = P.get("mask") or {}; self.mo = P.get("motion") or {}; self.pref = (P.get("export") or {}).get("accel", "auto")
         self.lut = self.look.get("lut"); self.notes = set()
     # ---- media
-    def mpath(self, mid): return os.path.join(self.pdir, self.P["media"][mid]["file"])
+    def mpath(self, mid):
+        m = self.P["media"][mid]
+        if self.proxy and m.get("proxy") and m.get("w") and m.get("h"):
+            pp = os.path.join(self.pdir, m["proxy"]); cw, ch = canvas_wh(self.P, 540)
+            if os.path.exists(pp) and abs(m["w"]/m["h"]-cw/ch) < .02: return pp   # podglad czyta lekkie proxy (ten sam kadr)
+        return os.path.join(self.pdir, m["file"])
+    def mdim(self, mid):
+        m = self.P["media"][mid]
+        if os.path.basename(self.mpath(mid)) == m.get("proxy"): return canvas_wh(self.P, 540)
+        return m["w"], m["h"]
     def mcache(self, mid):
         if mid not in self.masks: self.masks[mid] = fe_seg.MaskCache(self.pdir, mid)
         return self.masks[mid]
     def _gen(self, plan):
         c = plan["c"]; mid = c["media"]; m = self.P["media"][mid]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"
-        if m["kind"] == "video": CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H, float(rf.get("x", .5)))
+        if m["kind"] == "video": CW, CH, ox, oy = geo(*self.mdim(mid), self.W, self.H, float(rf.get("x", .5)))
         for sg in plan["segs"]:
             if sg["kind"] == "img":
                 im = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
@@ -207,7 +216,7 @@ class Renderer:
                 if s["off"] <= i < s["off"]+s["n"]: sg, j = s, i-s["off"]; break
             sg = sg or plan["segs"][0]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"
             if sg["kind"] == "img": return cover(cv2.imread(self.mpath(c["media"])), self.W, self.H), 0.0, None
-            CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H, float(rf.get("x", .5))); ts = sg["s"]+(j*sp/self.fps if sg["kind"] == "vid" else 0)
+            CW, CH, ox, oy = geo(*self.mdim(c["media"]), self.W, self.H, float(rf.get("x", .5))); ts = sg["s"]+(j*sp/self.fps if sg["kind"] == "vid" else 0)
             fr = next(decode(self.mpath(c["media"]), ts, 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy)), None)
             if fr is None: fr = np.zeros((self.H, self.W, 3), np.uint8)
             canvas = (CW, CH) if track else None
@@ -226,9 +235,12 @@ class Renderer:
             mh, mw = raw.shape; x0, x1 = int(round(ox/CW*mw)), int(round((ox+self.W)/CW*mw)); y0, y1 = int(round(oy/CH*mh)), int(round((oy+self.H)/CH*mh))
             sub = raw[y0:max(y1, y0+2), x0:max(x1, x0+2)]
         else:
-            e = fe_seg.get_eng(self.mk.get("engine", "auto"), self.pref)
-            if e.name == "grabcut" and self.mk.get("engine", "auto") != "grabcut": self.notes.add(fe_seg.eng_note(self.mk.get("engine", "auto")))
-            if self.rtm is None or not self.seq or self.rtc % 2 == 0: self.rtm = e.mask_frame(fr)
+            want = self.mk.get("engine", "auto")
+            if self.proxy:  # podglad: szybka maska (RVM jesli pobrany, inaczej GrabCut)
+                want = "rvm" if fe_models.is_ready(fe_models.entry("rvm")) else "grabcut"; self.notes.add("Podgląd używa szybkiej maski – policz maskę w zakładce Osoba, żeby zobaczyć pełną jakość.")
+            e = fe_seg.get_eng(want, self.pref)
+            if e.name == "grabcut" and want not in ("grabcut",) and not self.proxy: self.notes.add(fe_seg.eng_note(want))
+            if self.rtm is None or not self.seq or self.proxy or self.rtc % 2 == 0: self.rtm = e.mask_frame(fr, 320 if self.proxy else None)
             self.rtc += 1; sub = self.rtm
         mm = fe_seg.refine(sub, self.mk.get("edge", 0), self.mk.get("soft", 1), self.W, self.H)
         return fe_seg.apply_fixes(mm, [f for f in (self.mk.get("fixes") or []) if f.get("mid") in (None, mid)], ts, self.W, self.H)
@@ -256,26 +268,25 @@ class Renderer:
             if k not in self.c["media"]: self.c["media"][k] = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
             return self.c["media"][k]
         return self.ov_frame(("bg", mid), mid, T, 0.0, loop=True)
-    def ov_frame(self, key, mid, T, t0, loop=False, src_in=0.0):
-        m = self.P["media"][mid]
+    def ov_frame(self, key, mid, T, t0, loop=False, src_in=0.0, size=None):
+        tw, th = size or (self.W, self.H); m = self.P["media"][mid]
         if m["kind"] == "image":
-            k = ("img", mid, self.W, self.H)
-            if k not in self.c["media"]: self.c["media"][k] = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
+            k = ("img", mid, tw, th)
+            if k not in self.c["media"]: self.c["media"][k] = cover(cv2.imread(self.mpath(mid)), tw, th)
             return self.c["media"][k]
         ts = src_in+(T-t0)
         if loop and m["dur"] > 0: ts = ts % m["dur"]
+        CW, CH, ox, oy = geo(*self.mdim(mid), tw, th)
         if self.seq:
             if key not in self.ovg:
-                CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H)
                 def g():
                     while True:
-                        for fr in decode(self.mpath(mid), src_in, 0, int(m["dur"]*self.fps)+1, 1, self.fps, None, self.pdir, CW, CH, (self.W, self.H, ox, oy)): yield fr
+                        for fr in decode(self.mpath(mid), src_in, 0, int(m["dur"]*self.fps)+1, 1, self.fps, None, self.pdir, CW, CH, (tw, th, ox, oy)): yield fr
                         if not loop: break
                 self.ovg[key] = g()
             try: return next(self.ovg[key])
-            except StopIteration: return np.zeros((self.H, self.W, 3), np.uint8)
-        CW, CH, ox, oy = geo(m["w"], m["h"], self.W, self.H)
-        return next(decode(self.mpath(mid), ts, 0, 1, 1, self.fps, None, self.pdir, CW, CH, (self.W, self.H, ox, oy)), np.zeros((self.H, self.W, 3), np.uint8))
+            except StopIteration: return np.zeros((th, tw, 3), np.uint8)
+        return next(decode(self.mpath(mid), ts, 0, 1, 1, self.fps, None, self.pdir, CW, CH, (tw, th, ox, oy)), np.zeros((th, tw, 3), np.uint8))
     # ---- kompozycja
     def need_mask(self, T, act_behind):
         lk = self.look; bg = (lk.get("bg") or {}).get("mode", "none"); pf = lk.get("person") or {}
@@ -299,12 +310,14 @@ class Renderer:
         W, H = self.W, self.H; t = T-ov["t0"]; dur = float(ov["dur"])
         if ov["kind"] == "graphic": fe_tpl.draw(ov["tpl"], img, t, dur, ov.get("p"), self.c); return
         if ov.get("media") not in self.P["media"]: return
-        fr = self.ov_frame(("ov", ov["id"]), ov["media"], T, ov["t0"], loop=bool(ov.get("loop", True)), src_in=float(ov.get("src_in", 0))); a = min(ease(t/.25), ease((dur-t)/.25)); fit = ov.get("fit", "cover")
-        if fit == "cover": over(img, np.concatenate([fr[..., ::-1], np.full(fr.shape[:2]+(1,), 255, np.uint8)], 2), 0, 0, a); return
-        w, h = int(W*float(ov.get("w", .5))), int(H*float(ov.get("h", .3))); x, y = int(W*float(ov.get("x", .5))), int(H*float(ov.get("y", .3))); sc = .75+.25*back(t/.35)
-        sub = cover(fr, max(2, w), max(2, h)); msk = Image.new("L", (sub.shape[1], sub.shape[0]), 0); ImageDraw_rr(msk, int(min(w, h)*.08))
+        a = min(ease(t/.25), ease((dur-t)/.25)); fit = ov.get("fit", "cover"); kw = dict(loop=bool(ov.get("loop", True)), src_in=float(ov.get("src_in", 0)))
+        if fit == "cover":
+            fr = self.ov_frame(("ov", ov["id"]), ov["media"], T, ov["t0"], **kw)
+            over(img, np.concatenate([fr[..., ::-1], np.full(fr.shape[:2]+(1,), 255, np.uint8)], 2), 0, 0, a); return
+        w, h = max(2, int(W*float(ov.get("w", .5)))), max(2, int(H*float(ov.get("h", .3)))); x, y = int(W*float(ov.get("x", .5))), int(H*float(ov.get("y", .3))); sc = .75+.25*back(t/.35)
+        sub = self.ov_frame(("ov", ov["id"]), ov["media"], T, ov["t0"], size=(w, h), **kw); msk = Image.new("L", (w, h), 0); ImageDraw_rr(msk, int(min(w, h)*.05))
         rgba = np.concatenate([sub[..., ::-1], np.array(msk)[..., None]], 2)
-        sh = fe_tpl.rr_sprite(sub.shape[1], sub.shape[0], int(min(w, h)*.08), (0, 0, 0), 150, None, 0, 14)
+        sh = fe_tpl.rr_sprite(w, h, int(min(w, h)*.05), (0, 0, 0), 150, None, 0, 14)
         sp = cv2.resize(sh, (int(sh.shape[1]*sc), int(sh.shape[0]*sc))); over(img, sp, x-sp.shape[1]//2, y-sp.shape[0]//2, a*.8)
         rg = cv2.resize(rgba, (max(2, int(rgba.shape[1]*sc)), max(2, int(rgba.shape[0]*sc)))); over(img, rg, x-rg.shape[1]//2, y-rg.shape[0]//2, a)
     def frame(self, n, compose=True):
@@ -350,7 +363,7 @@ def atempo(sp):
     while sp < .5: out.append("atempo=0.5"); sp /= .5
     out.append(f"atempo={sp:.4f}"); return ",".join(out)
 
-def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None):
+def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="192k"):
     A = P.get("audio") or {}; media = P.get("media", {}); inputs, fc, vparts = [], [], []; total = tl["total"]/fps
     def inp(path, pre=None): inputs.extend((pre or [])+["-i", path]); return len(inputs and [x for x in inputs if x == "-i"])-1
     mi = {}
@@ -358,7 +371,7 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None):
         if pl["kind"] != "video": continue
         c = pl["c"]; m = media[c["media"]]
         if not m.get("audio") or c.get("mute"): continue
-        if c["media"] not in mi: mi[c["media"]] = inp(os.path.join(pdir, m["file"]))
+        if c["media"] not in mi: mi[c["media"]] = inp(pathfn(c["media"]) if pathfn else os.path.join(pdir, m["file"]))
         k = mi[c["media"]]; nxt = next((q for q in tl["plans"] if q["idx"] > pl["idx"]), None); vol = float(c.get("vol", 1))
         for si, sg in enumerate(pl["segs"]):
             if sg["kind"] != "vid": continue
@@ -388,7 +401,7 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None):
         m = media.get(mu.get("media"))
         if not m: continue
         k = inp(os.path.join(pdir, m["file"]), ["-stream_loop", "-1"]); t0 = float(mu.get("t0", 0)); dur = float(mu.get("dur") or max(.1, total-t0)); ms = int(t0*1000); lab = f"m{len(ml)}"
-        fc.append(f"[{k}:a]atrim=duration={dur:.3f},asetpts=PTS-STARTPTS,volume={float(mu.get('vol', .18))},afade=t=in:d=.4,afade=t=out:st={max(0, dur-1.5):.3f}:d=1.5,adelay={ms}|{ms}[{lab}]"); ml.append(lab)
+        fc.append(f"[{k}:a]atrim=duration={dur:.3f},asetpts=PTS-STARTPTS,volume={float(mu.get('vol', .18))},afade=t=in:d=0.4,afade=t=out:st={max(0, dur-1.5):.3f}:d=1.5,adelay={ms}|{ms}[{lab}]"); ml.append(lab)
     if ml: fc.append("".join(f"[{l}]" for l in ml)+(f"amix=inputs={len(ml)}:normalize=0[musb]" if len(ml) > 1 else "anull[musb]"))
     final = []
     if vparts:
@@ -400,19 +413,22 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None):
     fc.append("".join(f"[{l}]" for l in final)+f"amix=inputs={len(final)}:normalize=0:duration=longest[mix]")
     tail = "[mix]"+(f"atrim=start={rng[0]:.3f}:end={rng[1]:.3f},asetpts=PTS-STARTPTS," if rng else "")+("loudnorm=I=-14:TP=-1.5:LRA=11," if A.get("norm", True) else "")+f"atrim=duration={total:.3f}[aout]"
     fc.append(tail); script = out_wav+".fc.txt"; open(script, "w", encoding="utf-8").write(";\n".join(fc))
-    run(["ffmpeg", "-y"]+inputs+["-filter_complex_script", script, "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", out_wav]); os.remove(script); return out_wav
+    run(["ffmpeg", "-y"]+inputs+["-filter_complex_script", script, "-map", "[aout]", "-c:a", "aac", "-b:a", abr, out_wav]); os.remove(script); return out_wav
 
 # ------------------------------------------------------------------ eksport
-def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, cancel=None):
+def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, cancel=None, pw=None):
     cb = cb or (lambda *a: None); ex = {**EXPORTS.get(preset, EXPORTS["reels"])}
-    if preview: W, H = canvas_wh(P, 540); fps, crf, codec = 24, 24, "h264"
+    if preview: W, H = canvas_wh(P, pw or 540); fps, crf, codec = 24, (30 if (pw or 540) <= 400 else 26), "h264"
     else: W, H, fps, crf, codec = ex["w"], ex["h"], ex.get("fps", 30), ex.get("crf", 18), ex.get("codec", "h264")
-    R = Renderer(P, pdir, W, H, fps, True); N = R.tl["total"]
+    R = Renderer(P, pdir, W, H, fps, True, False, preview); N = R.tl["total"]
     if N < 2: raise RuntimeError("Oś czasu jest pusta.")
     a, b = (int(rng[0]*fps), int(rng[1]*fps)) if rng else (0, N); b = min(b, N); vtmp = out_path+".v.mp4"
     enc = ["libx265", "-tag:v", "hvc1"] if codec == "h265" else ["libx264"]
-    ff = subprocess.Popen(["ffmpeg","-y","-f","rawvideo","-pix_fmt","bgr24","-s",f"{W}x{H}","-r",str(fps),"-i","-","-c:v"]+enc+["-preset","veryfast","-crf",str(crf),"-pix_fmt","yuv420p",vtmp], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN)
+    elog = open(vtmp+".log", "w"); ff = subprocess.Popen(["ffmpeg","-y","-f","rawvideo","-pix_fmt","bgr24","-s",f"{W}x{H}","-r",str(fps),"-i","-","-c:v"]+enc+["-preset","ultrafast" if preview else "veryfast","-crf",str(crf),"-pix_fmt","yuv420p",vtmp], stdin=subprocess.PIPE, stderr=elog, creationflags=NOWIN)
     t0 = time.time()
+    def fftail():
+        try: elog.flush(); return open(vtmp+".log", errors="ignore").read()[-400:]
+        except Exception: return ""
     try:
         for n in range(b):
             if cancel and cancel(): ff.kill(); raise RuntimeError("anulowano")
@@ -421,12 +437,17 @@ def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, 
             if (n-a) % 4 == 0:
                 el = time.time()-t0; d = n-a+1; cb(.9*d/(b-a), f"Klatka {d}/{b-a} · ETA {int(el/d*(b-a-d))} s")
         ff.stdin.close(); ff.wait()
+        if ff.returncode: raise RuntimeError("Kodowanie wideo nie powiodło się: "+fftail())
+    except BrokenPipeError:
+        raise RuntimeError("ffmpeg przerwał kodowanie: "+fftail())
     except Exception:
         try: ff.kill()
         except Exception: pass
         raise
+    try: elog.close(); os.remove(vtmp+".log")
+    except Exception: pass
     cb(.92, "Miksuję dźwięk…"); aud = os.path.join(pdir, "_audio.m4a")
-    try: ap = build_audio(P, pdir, R.tl, fps, aud, (a/fps, b/fps) if rng else None)
+    try: ap = build_audio(P, pdir, R.tl, fps, aud, (a/fps, b/fps) if rng else None, None, R.mpath, "96k" if preview else "192k")
     except subprocess.CalledProcessError as e: raise RuntimeError("Błąd miksu dźwięku: "+(e.stderr or b"").decode("utf-8", "ignore")[-300:])
     if ap: run(["ffmpeg","-y","-i",vtmp,"-i",ap,"-map","0:v","-map","1:a","-c:v","copy","-c:a","copy","-shortest",out_path]); os.remove(ap)
     else: os.replace(vtmp, out_path)
