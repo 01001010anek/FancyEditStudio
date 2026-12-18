@@ -23,7 +23,7 @@ class Eng:
             if not fe_models.is_ready(fe_models.entry(n)): self.err = f"model '{n}' nie jest pobrany (menu Modele)"; continue
             try:
                 if n == "rvm":
-                    import onnxruntime as ort; self.s = ort.InferenceSession(fe_models.onnx_path(n), providers=providers(pref)); self.reset()
+                    import onnxruntime as ort; so = ort.SessionOptions(); so.intra_op_num_threads = max(2, (os.cpu_count() or 4)-1); self.s = ort.InferenceSession(fe_models.onnx_path(n), sess_options=so, providers=providers(pref)); self.reset()
                 else:
                     from rembg import new_session
                     try: self.s = new_session(n, providers=providers(pref))
@@ -74,18 +74,26 @@ def mask_meta(pdir, mid):
     except Exception: return None
 
 def compute_mask(src, pdir, mid, info, engine="auto", q="good", pref="auto", cb=None, cancel=None):
-    cb = cb or (lambda *a: None); e = get_eng(engine, pref)
+    cb = cb or (lambda *a: None); cb(.01, "Ładuję model wycinania…"); e = get_eng(engine, pref)
     if e.name == "grabcut" and engine not in ("grabcut",): raise RuntimeError("Brak modelu wycinania: "+(e.err or "pobierz model w menu Modele")+" (albo wybierz silnik GrabCut).")
     fps = min(MFPS.get(q, 12), 30); long = 512; w, h = info["w"], info["h"]; sc = long/max(w, h); mw, mh = int(w*sc)//2*2, int(h*sc)//2*2
     n = int(info["dur"]*fps)+2; bp, jp = mpaths(pdir, mid); e.reset()
     mm = np.memmap(bp, dtype=np.uint8, mode="w+", shape=(n, mh, mw))
     meta = dict(n=n, mw=mw, mh=mh, fps=fps, engine=e.name, done=0, q=q); json.dump(meta, open(jp, "w"))
     p = subprocess.Popen(["ffmpeg","-v","error","-i",src,"-vf",f"fps={fps},scale={mw}:{mh}","-f","rawvideo","-pix_fmt","bgr24","-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN)
-    i, t0, sz = 0, time.time(), mw*mh*3
+    i, t0, sz = 0, time.time(), mw*mh*3; import queue, threading; qf = queue.Queue(32)
+    def prod():
+        try:
+            while True:
+                b = p.stdout.read(sz)
+                if len(b) < sz: break
+                qf.put(b)
+        finally: qf.put(None)
+    threading.Thread(target=prod, daemon=True).start(); cb(.02, "Liczę maskę…")
     while i < n:
         if cancel and cancel(): p.kill(); json.dump({**meta, "done": 0}, open(jp, "w")); raise RuntimeError("anulowano")
-        b = p.stdout.read(sz)
-        if len(b) < sz: break
+        b = qf.get()
+        if b is None: break
         fr = np.frombuffer(b, np.uint8).reshape(mh, mw, 3)
         m = e.mask_frame(fr); mm[i] = (cv2.resize(m, (mw, mh))*255).astype(np.uint8); i += 1
         if i % 3 == 0:

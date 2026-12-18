@@ -1,15 +1,29 @@
 name: build-exe
-on: [workflow_dispatch, push]
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+permissions:
+  contents: write
 jobs:
   win:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
+        with:
+          python-version: "3.11"
       - run: .\build_exe.bat
         shell: cmd
       - run: Compress-Archive -Path dist\FancyEditStudio -DestinationPath FancyEditStudio-win.zip
         shell: pwsh
       - uses: actions/upload-artifact@v4
-        with: { name: FancyEditStudio-win, path: FancyEditStudio-win.zip }
+        with:
+          name: FancyEditStudio-win
+          path: FancyEditStudio-win.zip
+      - name: Publikacja w Releases (tylko dla tagów v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: FancyEditStudio-win.zip

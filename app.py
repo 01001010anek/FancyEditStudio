@@ -21,7 +21,7 @@ try:
 except Exception:
     import traceback; crash(traceback.format_exc())
 
-PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.0.2"
+PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.5"
 _V = os.path.join(os.path.expanduser("~"), "Videos")
 EXPORT = os.path.join(_V, "FancyEdit") if os.path.isdir(_V) else os.path.join(USER, "exports"); os.makedirs(EXPORT, exist_ok=True)
 import re
@@ -58,7 +58,9 @@ def worker(q):
         except Exception as e:
             traceback.print_exc(); j["state"] = "canceled" if j["cancel"] else "error"
             j["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
-threading.Thread(target=worker, args=(Q,), daemon=True).start(); threading.Thread(target=worker, args=(Q2,), daemon=True).start()
+WORKERS = max(2, min(4, (os.cpu_count() or 4)//2))
+for _ in range(WORKERS): threading.Thread(target=worker, args=(Q,), daemon=True).start()
+threading.Thread(target=worker, args=(Q2,), daemon=True).start()
 @app.get("/api/jobs")
 def jobs(): return jsonify(sorted((j for j in JOBS.values() if j["kind"] != "preview"), key=lambda j: -j["t"])[:40])
 @app.get("/api/job/<jid>")
@@ -79,7 +81,7 @@ def info():
     except Exception: prov = []
     fonts = ["Poppins"]+sorted(f for f in os.listdir(fe_core.FONTS) if f.lower().endswith((".ttf", ".otf")))
     return jsonify(version=VERSION, ffmpeg=bool(shutil.which("ffmpeg")), providers=prov, styles=fe_core.public_styles(), looks=[dict(id=k, name=v["name"], look=v["look"]) for k, v in R.LOOKS.items()],
-        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], export_dir=EXPORT, canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS)
+        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], export_dir=EXPORT, workers=WORKERS, canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS)
 
 # ------------------------------------------------------------------ projekty
 def new_project(name, canvas="9:16"):
@@ -208,6 +210,14 @@ def preview(pid):
                 except OSError: pass
         return dict(name=name, note=rr.get("note", ""))
     return jsonify(job=submit("preview", "Podgląd z efektami", work), name=name)
+BASE = {}
+@app.post("/api/tplframe/<pid>")
+def tplframe(pid):
+    a = request.get_json()
+    try:
+        b, bb = R.tpl_frame(a["project"], pdir(pid), float(a["t"]), a.get("ov"), BASE, int(a.get("w", 640)))
+        r = Response(b, mimetype="image/jpeg"); r.headers["X-Bbox"] = json.dumps(bb) if bb else ""; return r
+    except Exception as e: traceback.print_exc(); return jsonify(error=str(e)), 500
 @app.post("/api/srt/<pid>")
 def srt(pid):
     vtt = request.args.get("fmt") == "vtt"; return Response(R.srt(request.get_json(), 30, vtt), mimetype="text/plain; charset=utf-8")

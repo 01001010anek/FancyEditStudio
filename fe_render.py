@@ -306,9 +306,41 @@ class Renderer:
         if m is not None: self.last_mask = m
         behind = (lambda cv: [draw_key(cv, k, T, self.cfg, W, H) for k in act]) if act and m is not None else None
         return apply_look(fr, m, self.look, W, H, self.bgmedia(T), behind)
+    @staticmethod
+    def uni(ov):
+        tf = ov.get("tf") or {}
+        return bool(abs(float(tf.get("s", 1))-1) > .001 or float(tf.get("r", 0)) or float(tf.get("x", 0)) or float(tf.get("y", 0)) or abs(float(ov.get("op", 1))-1) > .001 or ov.get("ain", "auto") != "auto" or ov.get("aout", "auto") != "auto")
+    def _layer(self, ov, t, dur):
+        """Warstwa szablonu jako (alfa, kolor premultiplikowany) - sztuczka czarne/biale tlo."""
+        H, W = self.H, self.W; a = np.zeros((H, W, 3), np.uint8); b = np.full((H, W, 3), 255, np.uint8)
+        fe_tpl.draw(ov["tpl"], a, t, dur, ov.get("p"), self.c); fe_tpl.draw(ov["tpl"], b, t, dur, ov.get("p"), self.c)
+        al = np.clip(1-(b.astype(np.int16)-a.astype(np.int16)).mean(2)/255.0, 0, 1).astype(np.float32); return al, a.astype(np.float32)
+    def _matte(self, ov, t, dur):
+        W, H = self.W, self.H; al, pm = self._layer(ov, t, dur); ys, xs = np.where(al > .03)
+        if len(xs) == 0: return None
+        cx, cy = (xs.min()+xs.max())/2, (ys.min()+ys.max())/2; tf = ov.get("tf") or {}; s = float(tf.get("s", 1)); r = float(tf.get("r", 0)); dx = float(tf.get("x", 0))*W; dy = float(tf.get("y", 0))*H; op = float(ov.get("op", 1)); ad = max(.05, float(ov.get("ad", .4)))
+        for style, f in ((ov.get("ain", "auto"), ease(t/ad)), (ov.get("aout", "auto"), ease((dur-t)/ad))):
+            if f >= 1 or style == "auto": continue
+            if style == "fade": op *= f
+            elif style == "pop": s *= .6+.4*f; op *= f
+            elif style == "slide_up": dy += (1-f)*H*.08; op *= f
+            elif style == "slide_left": dx -= (1-f)*W*.1; op *= f
+            elif style == "slide_right": dx += (1-f)*W*.1; op *= f
+        M = cv2.getRotationMatrix2D((float(cx), float(cy)), -r, s); M[0, 2] += dx; M[1, 2] += dy
+        al2 = cv2.warpAffine(al, M, (W, H)); pm2 = cv2.warpAffine(pm, M, (W, H)); ys, xs = np.where(al2 > .03)
+        bb = [float(xs.min()/W), float(ys.min()/H), float((xs.max()+1)/W), float((ys.max()+1)/H)] if len(xs) else None
+        return al2, pm2, op, bb
+    def ov_bbox(self, ov, T):
+        t = T-ov["t0"]
+        if ov["kind"] != "graphic" or not (0 <= t < float(ov["dur"])): return None
+        m = self._matte(ov, t, float(ov["dur"])); return m[3] if m else None
     def draw_ov(self, img, ov, T):
         W, H = self.W, self.H; t = T-ov["t0"]; dur = float(ov["dur"])
-        if ov["kind"] == "graphic": fe_tpl.draw(ov["tpl"], img, t, dur, ov.get("p"), self.c); return
+        if ov["kind"] == "graphic":
+            if not self.uni(ov): fe_tpl.draw(ov["tpl"], img, t, dur, ov.get("p"), self.c); return
+            m = self._matte(ov, t, dur)
+            if m: al2, pm2, op, _ = m; img[:] = np.clip(img.astype(np.float32)*(1-al2[..., None]*op)+pm2*op, 0, 255).astype(np.uint8)
+            return
         if ov.get("media") not in self.P["media"]: return
         a = min(ease(t/.25), ease((dur-t)/.25)); fit = ov.get("fit", "cover"); kw = dict(loop=bool(ov.get("loop", True)), src_in=float(ov.get("src_in", 0)))
         if fit == "cover":
@@ -320,7 +352,7 @@ class Renderer:
         sh = fe_tpl.rr_sprite(w, h, int(min(w, h)*.05), (0, 0, 0), 150, None, 0, 14)
         sp = cv2.resize(sh, (int(sh.shape[1]*sc), int(sh.shape[0]*sc))); over(img, sp, x-sp.shape[1]//2, y-sp.shape[0]//2, a*.8)
         rg = cv2.resize(rgba, (max(2, int(rgba.shape[1]*sc)), max(2, int(rgba.shape[0]*sc)))); over(img, rg, x-rg.shape[1]//2, y-rg.shape[0]//2, a)
-    def frame(self, n, compose=True):
+    def frame(self, n, compose=True, graphics=True):
         W, H, fps = self.W, self.H, self.fps; T = n/fps; act = [p for p in self.tl["plans"] if p["start"] <= n < p["start"]+p["n"]]; act.sort(key=lambda p: p["start"])
         if not compose:
             for p in act:
@@ -336,12 +368,31 @@ class Renderer:
             for k in self.keys:
                 if k["t0"] <= T <= k["t1"]+EXIT: draw_key(img, k, T, self.cfg, W, H)
         if self.cfg["capc"]["on"]: draw_caps(img, T, self.cx, W, H, self.last_mask)
+        if graphics: self.draw_graphics(img, T)
+        return img
+    def draw_graphics(self, img, T):
         for ov in self.tl["overlays"]:
             if ov["kind"] == "graphic" and ov["t0"] <= T < ov["t0"]+ov["dur"]: self.draw_ov(img, ov, T)
-        return img
 
 from PIL import ImageDraw
 def ImageDraw_rr(msk, r): ImageDraw.Draw(msk).rounded_rectangle((0, 0, msk.size[0]-1, msk.size[1]-1), r, fill=255)
+
+def run_graph(inputs, fc, tail, tmpbase):
+    """ffmpeg z grafem filtrow. Probuje po kolei: inline (najbardziej przenosne), -/filter_complex (ffmpeg >= 7), -filter_complex_script (ffmpeg < 8)."""
+    base = ["ffmpeg", "-y"]+inputs; path = tmpbase+".fc.txt"; open(path, "w", encoding="utf-8").write(fc); tries = []
+    if len(fc) < 20000: tries.append(base+["-filter_complex", fc]+tail)
+    tries += [base+["-/filter_complex", path]+tail, base+["-filter_complex_script", path]+tail]; last = None
+    try:
+        for cmd in tries:
+            try: run(cmd); return
+            except subprocess.CalledProcessError as e:
+                last = e; err = (e.stderr or b"").decode("utf-8", "ignore")
+                if any(k in err for k in ("Unrecognized option", "Option not found", "Error splitting the argument list")): continue
+                raise
+        raise last
+    finally:
+        try: os.remove(path)
+        except OSError: pass
 
 # ------------------------------------------------------------------ SFX i audio
 def make_sfx():
@@ -412,8 +463,7 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="
     if not final: return None
     fc.append("".join(f"[{l}]" for l in final)+f"amix=inputs={len(final)}:normalize=0:duration=longest[mix]")
     tail = "[mix]"+(f"atrim=start={rng[0]:.3f}:end={rng[1]:.3f},asetpts=PTS-STARTPTS," if rng else "")+("loudnorm=I=-14:TP=-1.5:LRA=11," if A.get("norm", True) else "")+f"atrim=duration={total:.3f}[aout]"
-    fc.append(tail); script = out_wav+".fc.txt"; open(script, "w", encoding="utf-8").write(";\n".join(fc))
-    run(["ffmpeg", "-y"]+inputs+["-filter_complex_script", script, "-map", "[aout]", "-c:a", "aac", "-b:a", abr, out_wav]); os.remove(script); return out_wav
+    fc.append(tail); run_graph(inputs, ";\n".join(fc), ["-map", "[aout]", "-c:a", "aac", "-b:a", abr, out_wav], out_wav); return out_wav
 
 # ------------------------------------------------------------------ eksport
 def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, cancel=None, pw=None):
@@ -448,7 +498,9 @@ def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, 
     except Exception: pass
     cb(.92, "Miksuję dźwięk…"); aud = os.path.join(pdir, "_audio.m4a")
     try: ap = build_audio(P, pdir, R.tl, fps, aud, (a/fps, b/fps) if rng else None, None, R.mpath, "96k" if preview else "192k")
-    except subprocess.CalledProcessError as e: raise RuntimeError("Błąd miksu dźwięku: "+(e.stderr or b"").decode("utf-8", "ignore")[-300:])
+    except subprocess.CalledProcessError as e:
+        if preview: ap = None; R.notes.add("Podgląd bez dźwięku (błąd miksu: "+(e.stderr or b"").decode("utf-8", "ignore")[-120:].replace("\n", " ")+")")
+        else: raise RuntimeError("Błąd miksu dźwięku: "+(e.stderr or b"").decode("utf-8", "ignore")[-300:])
     if ap: run(["ffmpeg","-y","-i",vtmp,"-i",ap,"-map","0:v","-map","1:a","-c:v","copy","-c:a","copy","-shortest",out_path]); os.remove(ap)
     else: os.replace(vtmp, out_path)
     if os.path.exists(vtmp): os.remove(vtmp)
@@ -462,6 +514,21 @@ def preview_frame(P, pdir, T, mask_view=False, before=False, W=540):
         pl = act[-1]; fr, ts, _ = R.clip_frame(pl, n-pl["start"]); m = R.window_mask(pl, ts, fr); img = cv2.cvtColor((m*255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
     else: img = R.frame(n)
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88]); return buf.tobytes(), " ".join(sorted(R.notes))
+
+def tpl_frame(P, pdir, T, ovid, cache, W=640):
+    """Pojedyncza klatka do edytora grafik: baza (bez grafik) z cache + szybkie rysowanie grafik. -> (jpeg, bbox wybranej nakladki)."""
+    import hashlib
+    W, H = canvas_wh(P, W); n = max(0, int(round(T*30))); Pb = {**P, "over": [o for o in P.get("over", []) if o["kind"] != "graphic"]}
+    key = (hashlib.md5(json.dumps(Pb, sort_keys=True).encode()).hexdigest(), n, W); R = Renderer(P, pdir, W, H, 30, False)
+    base = cache.get(key)
+    if base is None:
+        base = R.frame(min(n, max(0, R.tl["total"]-1)), graphics=False)
+        if len(cache) > 10: cache.pop(next(iter(cache)))
+        cache[key] = base
+    img = base.copy(); R.draw_graphics(img, n/30); bb = None
+    ov = next((o for o in P.get("over", []) if o.get("id") == ovid), None)
+    if ov: bb = R.ov_bbox(ov, n/30)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90]); return buf.tobytes(), bb
 
 def cover_png(P, pdir, T):
     W, H = canvas_wh(P); R = Renderer(P, pdir, W, H, 30, False); n = max(0, min(int(round(T*30)), max(0, R.tl["total"]-1)))

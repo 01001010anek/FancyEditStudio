@@ -10,6 +10,7 @@ def col(c, v, d="#ffffff"):
     return hexrgb(v or d)
 def vis(t, dur, a=.3, b=.25): return min(ease(t/a), ease((dur-t)/b))
 def txt(img, c, s, cx, cy, size, color, anchor="c", stroke=0, alpha=1, scale=1, fontname=None, maxw=None, shadow=0, scol=(0,0,0)):
+    fontname = fontname or c.get("font") or None
     if maxw:
         sz, lines = fit_lines(s, maxw, size, None, fontname, 3); s = "\n".join(lines); size = sz
     spr = text_sprite(s, size, color, stroke, scol, 0, fontname, shadow)
@@ -212,6 +213,13 @@ def t_sticker(img, t, dur, p, c):
 def t_progress(img, t, dur, p, c):
     W, H = c["W"], c["H"]; y = int(H*float(p.get("y", .985))); h = max(4, int(H*.008)); cv2.rectangle(img, (0, y), (int(W*clamp(t/dur)), y+h), col(c, p.get("color"), "#ffffff")[::-1], -1)
 
+def t_banner(img, t, dur, p, c):
+    W, H = c["W"], c["H"]; a = vis(t, dur, .35); y = H*float(p.get("y", .955)); h = H*.085; sl = (1-ease(t/.35))*h
+    rrect(img, W*.03, y-h/2+sl, W*.97, y+h/2+sl, h*.2, col(c, p.get("bg"), "#000000"), 238, a, shadow=8); x = W*.05
+    if p.get("step"):
+        rrect(img, x, y-h*.3+sl, x+h*.6, y+h*.3+sl, h*.12, col(c, p.get("accent"), "#ffffff"), 255, a); txt(img, c, p["step"], x+h*.3, y+sl, h*.42, (0, 0, 0), alpha=a); x += h*.82
+    txt(img, c, p.get("text", ""), x, y+sl, h*.44, col(c, p.get("color"), "#ffffff"), "l", alpha=a, maxw=W*.94-x)
+
 def P_(k, label, typ="text", d="", **kw): return dict(k=k, label=label, type=typ, default=d, **kw)
 Y = lambda d=.5: P_("y", "Pozycja Y", "num", d, min=0, max=1, step=.01)
 TEMPLATES = {
@@ -230,11 +238,14 @@ TEMPLATES = {
  "ring": dict(name="Obwódka / wskaźnik", cat="Akcenty", dur=2.5, fn=t_ring, params=[P_("x", "X", "num", .5, min=0, max=1, step=.01), Y(.5), P_("r", "Promień", "num", .12, min=.03, max=.4, step=.01), P_("color", "Kolor", "color", "#ffd600"), P_("label", "Podpis", "text", "")]),
  "arrow": dict(name="Strzałka", cat="Akcenty", dur=2.5, fn=t_arrow, params=[P_("x", "X", "num", .5, min=0, max=1, step=.01), Y(.5), P_("angle", "Kąt (stopnie)", "num", 90, min=0, max=360, step=5), P_("color", "Kolor", "color", "#ffd600"), P_("text", "Podpis", "text", "")]),
  "sticker": dict(name="Naklejka (karta ze znakiem)", cat="Akcenty", dur=2.5, fn=t_sticker, params=[P_("symbol", "Znak", "text", "?"), P_("color", "Kolor", "color", "#e62d2d"), P_("size", "Rozmiar", "num", .2, min=.08, max=.5, step=.01), P_("rot", "Obrót", "num", -10, min=-45, max=45, step=1), P_("x", "X", "num", .8, min=0, max=1, step=.01), Y(.3)]),
+ "banner": dict(name="Pasek z podpisem", cat="Napisy", dur=3.5, fn=t_banner, params=[P_("step", "Numer", "text", "1"), P_("text", "Tekst", "text", "Opis kroku"), P_("bg", "Tło", "color", "#000000"), P_("accent", "Akcent", "color", "#ffffff"), P_("color", "Tekst", "color", "#ffffff"), Y(.955)]),
  "progress": dict(name="Pasek postępu", cat="Akcenty", dur=5.0, fn=t_progress, params=[P_("color", "Kolor", "color", "#ffffff"), Y(.985)]),
 }
 def public_templates():
-    return [dict(id=k, name=v["name"], cat=v["cat"], dur=v["dur"], full=bool(v.get("full")), params=v["params"]) for k, v in TEMPLATES.items()]
+    return [dict(id=k, name=v["name"], cat=v["cat"], dur=v["dur"], full=bool(v.get("full")), params=v["params"]+[dict(k="font", label="Font", type="font", default="")]) for k, v in TEMPLATES.items()]
 def default_params(tid): return {q["k"]: q["default"] for q in TEMPLATES[tid]["params"]}
 def draw(tid, img, t, dur, p, c):
     t_ = TEMPLATES.get(tid)
-    if t_: t_["fn"](img, t, dur, {**default_params(tid), **(p or {})}, c)
+    if t_:
+        c["font"] = (p or {}).get("font") or None
+        t_["fn"](img, t, dur, {**default_params(tid), **(p or {})}, c)
