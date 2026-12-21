@@ -1,4 +1,4 @@
-"""FancyEdit Studio 2.0 - serwer lokalny + okno aplikacji."""
+"""FancyEdit Studio 3.0 - serwer lokalny + okno aplikacji + serwer MCP dla Claude Code."""
 import os, sys, json, uuid, threading, queue, shutil, socket, traceback, webbrowser, time, io
 FROZEN = getattr(sys, "frozen", False)
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -17,11 +17,11 @@ def crash(msg):
     sys.exit(1)
 try:
     from flask import Flask, request, jsonify, send_file, send_from_directory, abort, Response
-    import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl
+    import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl, fe_mcp, fe_claude
 except Exception:
     import traceback; crash(traceback.format_exc())
 
-PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "2.5"
+PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "3.0"
 _V = os.path.join(os.path.expanduser("~"), "Videos")
 EXPORT = os.path.join(_V, "FancyEdit") if os.path.isdir(_V) else os.path.join(USER, "exports"); os.makedirs(EXPORT, exist_ok=True)
 import re
@@ -38,26 +38,63 @@ def pdir(pid):
     d = os.path.join(PROJ, os.path.basename(pid))
     if not os.path.isdir(d): abort(404)
     return d
-def jload(pid): return json.load(open(os.path.join(pdir(pid), "project.json"), encoding="utf-8"))
-def jsave(pid, P): json.dump(P, open(os.path.join(pdir(pid), "project.json"), "w", encoding="utf-8"), ensure_ascii=False)
+# ------------------------------------------------------------------ zapis projektu: atomowo, z wersja (rev) i kopiami zapasowymi
+LOCK = threading.RLock(); REV, ORIGIN, LASTBAK = {}, {}, {}
+ACTIVE = dict(pid=None, by="ui")   # projekt otwarty w oknie (domyslny dla Claude Code)
+def jload(pid):
+    with open(os.path.join(pdir(pid), "project.json"), encoding="utf-8") as f: P = json.load(f)
+    REV.setdefault(pid, int(P.get("rev") or 0)); return P
+def backup(pid, fp, every=90, keep=12):
+    if time.time()-LASTBAK.get(pid, 0) < every: return
+    LASTBAK[pid] = time.time(); bd = os.path.join(os.path.dirname(fp), "backups"); os.makedirs(bd, exist_ok=True)
+    shutil.copy2(fp, os.path.join(bd, time.strftime("project_%Y%m%d_%H%M%S.json")))
+    for old in sorted(os.listdir(bd))[:-keep]:
+        try: os.remove(os.path.join(bd, old))
+        except OSError: pass
+def jsave(pid, P, origin="ui"):
+    """Zapis atomowy (tmp + replace), zwieksza rev; origin = kto zmienil (ui / claude / job)."""
+    fp = os.path.join(pdir(pid), "project.json")
+    with LOCK:
+        rev = max(REV.get(pid, 0), int(P.get("rev") or 0))+1; P["rev"] = rev; P["id"] = pid
+        with open(fp+".tmp", "w", encoding="utf-8") as f: json.dump(P, f, ensure_ascii=False)
+        os.replace(fp+".tmp", fp); REV[pid] = rev; ORIGIN[pid] = origin
+        try: backup(pid, fp)
+        except Exception: traceback.print_exc()
+    return rev
 def P_of(a, pid): return a.get("project") or jload(pid)
+def modify(pid, fn, origin="job"):
+    """Bezpieczna zmiana projektu z watku zadania (np. transkrypcja zlecona przez Claude)."""
+    with LOCK: P = jload(pid); r = fn(P); jsave(pid, P, origin); return r
+
+# ------------------------------------------------------------------ ochrona serwera lokalnego (DNS rebinding / zapytania z obcych stron)
+@app.before_request
+def guard():
+    if (request.host or "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"): abort(403)
+    o = request.headers.get("Origin")
+    if o and o.rstrip("/") != request.host_url.rstrip("/"): abort(403)
 
 # ------------------------------------------------------------------ kolejka zadan
 JOBS, Q, Q2 = {}, queue.Queue(), queue.Queue()
 def submit(kind, title, fn):
-    jid = uuid.uuid4().hex[:10]; JOBS[jid] = dict(id=jid, kind=kind, title=title, state="queued", p=0.0, msg="", res=None, note="", cancel=False, t=time.time()); (Q2 if kind == "preview" else Q).put((jid, fn)); return jid
+    jid = uuid.uuid4().hex[:10]; JOBS[jid] = dict(id=jid, kind=kind, title=title, state="queued", p=0.0, msg="", res=None, note="", cancel=False, t=time.time())
+    old = sorted((j for j in JOBS.values() if j["state"] in ("done", "error", "canceled")), key=lambda j: j["t"])
+    for j in old[:max(0, len(JOBS)-200)]: JOBS.pop(j["id"], None)
+    if kind == "claude": threading.Thread(target=run_job, args=(jid, fn), daemon=True).start()   # asystent nie blokuje kolejki renderu
+    else: (Q2 if kind == "preview" else Q).put((jid, fn))
+    return jid
+def run_job(jid, fn):
+    j = JOBS[jid]
+    if j["cancel"]: j["state"] = "canceled"; return
+    j["state"] = "run"
+    def cb(p, msg=None):
+        j["p"] = float(p)
+        if msg is not None: j["msg"] = msg
+    try: j["res"] = fn(cb, lambda: j["cancel"]); j["state"] = "done"; j["p"] = 1.0; j["note"] = fe_seg.eng_note("auto") if j["kind"] in ("render", "mask") else ""
+    except Exception as e:
+        traceback.print_exc(); j["state"] = "canceled" if j["cancel"] else "error"
+        j["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
 def worker(q):
-    while True:
-        jid, fn = q.get(); j = JOBS[jid]
-        if j["cancel"]: j["state"] = "canceled"; continue
-        j["state"] = "run"
-        def cb(p, msg=None):
-            j["p"] = float(p)
-            if msg is not None: j["msg"] = msg
-        try: j["res"] = fn(cb, lambda: j["cancel"]); j["state"] = "done"; j["p"] = 1.0; j["note"] = fe_seg.eng_note("auto") if j["kind"] in ("render", "mask") else ""
-        except Exception as e:
-            traceback.print_exc(); j["state"] = "canceled" if j["cancel"] else "error"
-            j["msg"] = (getattr(e, "stderr", b"") or b"").decode("utf-8", "ignore")[-300:] or str(e)
+    while True: jid, fn = q.get(); run_job(jid, fn)
 WORKERS = max(2, min(4, (os.cpu_count() or 4)//2))
 for _ in range(WORKERS): threading.Thread(target=worker, args=(Q,), daemon=True).start()
 threading.Thread(target=worker, args=(Q2,), daemon=True).start()
@@ -81,48 +118,86 @@ def info():
     except Exception: prov = []
     fonts = ["Poppins"]+sorted(f for f in os.listdir(fe_core.FONTS) if f.lower().endswith((".ttf", ".otf")))
     return jsonify(version=VERSION, ffmpeg=bool(shutil.which("ffmpeg")), providers=prov, styles=fe_core.public_styles(), looks=[dict(id=k, name=v["name"], look=v["look"]) for k, v in R.LOOKS.items()],
-        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], export_dir=EXPORT, workers=WORKERS, canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS)
+        templates=fe_tpl.public_templates(), transitions=fe_core.TRANSITIONS, exports=[dict(id=k, **v) for k, v in R.EXPORTS.items()], export_dir=EXPORT, workers=WORKERS, canvas=list(R.CANVAS), fonts=fonts, models_dir=fe_core.MODELS,
+        mcp_url=request.host_url.rstrip("/")+"/mcp")
 
 # ------------------------------------------------------------------ projekty
 def new_project(name, canvas="9:16"):
-    pid = uuid.uuid4().hex[:8]; os.makedirs(os.path.join(PROJ, pid))
+    pid = uuid.uuid4().hex[:8]; os.makedirs(os.path.join(PROJ, pid)); canvas = canvas if canvas in R.CANVAS else "9:16"
     P = dict(v=2, id=pid, name=name or "Nowy projekt", canvas=canvas, media={}, seq=[], over=[], music=[], style="studio", look=R.LOOKS["original"]["look"],
              cap=dict(on=True, words=3, y=.74, anim="pop", safe=True, avoid=False, cps=17, shadow=3), key=dict(place="behind"), motion=dict(auto_punch=True, punch=1.06),
              audio=dict(denoise="light", norm=True, duck=True, sfx=True, sfx_vol=.5, gap=0), mask=dict(engine="auto", q="good", edge=0, soft=1, fixes=[]), export=dict(accel="auto"))
     jsave(pid, P); return P
 @app.post("/api/project")
-def p_new(): a = request.get_json() or {}; return jsonify(new_project(a.get("name"), a.get("canvas", "9:16")))
+def p_new(): a = request.get_json() or {}; P = new_project(a.get("name"), a.get("canvas", "9:16")); ACTIVE.update(pid=P["id"], by="ui"); return jsonify(P)
 @app.get("/api/project/<pid>")
-def p_get(pid): return jsonify(jload(pid))
+def p_get(pid):
+    P = jload(pid)
+    if request.args.get("ui"): ACTIVE.update(pid=pid, by="ui")
+    return jsonify(P)
 @app.post("/api/project/<pid>")
-def p_set(pid): P = request.get_json(); P["id"] = pid; jsave(pid, P); return jsonify(ok=True)
+def p_set(pid):
+    P = request.get_json(); P["id"] = pid
+    with LOCK:
+        if pid not in REV: jload(pid)
+        if int(P.get("rev") or 0) < REV[pid] and ORIGIN.get(pid) not in (None, "ui"):   # ktos inny (Claude / zadanie) zmienil projekt w miedzyczasie
+            return jsonify(conflict=True, project=jload(pid), origin=ORIGIN.get(pid))
+        rev = jsave(pid, P, "ui")
+    ACTIVE.update(pid=pid, by="ui"); return jsonify(ok=True, rev=rev)
+@app.get("/api/rev/<pid>")
+def p_rev(pid):
+    if pid not in REV: jload(pid)
+    return jsonify(rev=REV[pid], origin=ORIGIN.get(pid, "ui"), active=ACTIVE["pid"], active_by=ACTIVE["by"])
 @app.delete("/api/project/<pid>")
 def p_del(pid): shutil.rmtree(pdir(pid), ignore_errors=True); return jsonify(ok=True)
+@app.post("/api/project/<pid>/duplicate")
+def p_dup(pid):
+    src = pdir(pid); nid = uuid.uuid4().hex[:8]; dst = os.path.join(PROJ, nid)
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("preview_*", "_pv_*", "backups", "claude_chat.json", "*.tmp"))
+    P = jload(nid); P["name"] = (P.get("name") or "Projekt")+" (kopia)"; jsave(nid, P); return jsonify(id=nid)
+@app.get("/api/backups/<pid>")
+def bk_list(pid):
+    bd = os.path.join(pdir(pid), "backups")
+    return jsonify(sorted(os.listdir(bd), reverse=True) if os.path.isdir(bd) else [])
+@app.post("/api/backups/<pid>/<name>")
+def bk_restore(pid, name):
+    with open(os.path.join(pdir(pid), "backups", os.path.basename(name)), encoding="utf-8") as f: P = json.load(f)
+    P["rev"] = REV.get(pid, 0); jsave(pid, P, "restore"); return jsonify(ok=True)
 @app.get("/api/projects")
 def p_list():
     out = []
     for pid in sorted(os.listdir(PROJ), key=lambda p: -os.path.getmtime(os.path.join(PROJ, p))):
         try:
             P = jload(pid)
-            if P.get("v") == 2: out.append(dict(id=pid, name=P.get("name"), clips=len(P.get("seq", []))))
+            if int(P.get("v") or 0) >= 2: out.append(dict(id=pid, name=P.get("name"), clips=len(P.get("seq", [])), t=os.path.getmtime(os.path.join(PROJ, pid, "project.json"))))
         except Exception: pass
-    return jsonify(out[:20])
+    return jsonify(out[:40])
 @app.get("/api/file/<pid>/<path:name>")
 def p_file(pid, name): return send_file(os.path.join(pdir(pid), os.path.basename(name)), conditional=True)
 @app.get("/api/download/<pid>/<path:name>")
 def p_dl(pid, name): return send_file(os.path.join(pdir(pid), os.path.basename(name)), as_attachment=True)
 
 # ------------------------------------------------------------------ media
-@app.post("/api/media/<pid>")
-def m_up(pid):
-    f = request.files["file"]; d = pdir(pid); mid = "m"+uuid.uuid4().hex[:6]; ext = os.path.splitext(f.filename)[1].lower() or ".mp4"; fn = f"{mid}{ext}"; f.save(os.path.join(d, fn))
+def start_import(pid, save_fn, name, apply=False, to_timeline=False):
+    """save_fn(sciezka_docelowa) zapisuje plik w folderze projektu. apply=True: zadanie samo dopisze medium do projektu (Claude Code)."""
+    d = pdir(pid); mid = "m"+uuid.uuid4().hex[:6]; ext = os.path.splitext(name)[1].lower() or ".mp4"; fn = f"{mid}{ext}"; save_fn(os.path.join(d, fn))
     P = jload(pid)
     def work(cb, cancel):
-        cb(.1, "Analizuję plik…"); kind = R.kind_of(fn); inf = R.ffprobe(os.path.join(d, fn)); m = dict(file=fn, kind=kind, name=f.filename, dur=inf["dur"], w=inf["w"], h=inf["h"], audio=inf["audio"], words=[])
+        cb(.1, "Analizuję plik…"); kind = R.kind_of(fn); inf = R.ffprobe(os.path.join(d, fn)); m = dict(file=fn, kind=kind, name=name, dur=inf["dur"], w=inf["w"], h=inf["h"], audio=inf["audio"], words=[])
         if kind == "video":
             cb(.3, "Tworzę podgląd (proxy)…"); W, H = R.canvas_wh(P, 540); m["proxy"] = f"proxy_{mid}.mp4"; R.make_proxy(os.path.join(d, fn), os.path.join(d, m["proxy"]), W, H, inf["audio"])
+        if apply:
+            def put(Q):
+                Q.setdefault("media", {})[mid] = m
+                if to_timeline and kind != "audio":
+                    Q.setdefault("seq", []).append(dict(id=uuid.uuid4().hex[:6], media=mid, dur=3, tr=dict(type="cut", dur=.4)) if kind == "image" else dict(id=uuid.uuid4().hex[:6], media=mid, trim=[0, m["dur"]], speed=1, tr=dict(type="cut", dur=.4)))
+                if to_timeline and kind == "audio": Q.setdefault("music", []).append(dict(media=mid, t0=0, vol=.18))
+            modify(pid, put, "claude")
         return dict(mid=mid, media=m)
-    return jsonify(mid=mid, job=submit("import", "Import: "+f.filename, work))
+    return mid, submit("import", "Import: "+name, work)
+@app.post("/api/media/<pid>")
+def m_up(pid):
+    f = request.files["file"]; mid, jid = start_import(pid, f.save, f.filename); return jsonify(mid=mid, job=jid)
 @app.post("/api/reproxy/<pid>")
 def m_reproxy(pid):
     P = request.get_json(); d = pdir(pid)
@@ -154,14 +229,22 @@ def d_get(): return jsonify(dict_pairs())
 def d_set(): json.dump(request.get_json(), open(os.path.join(USER, "dict.json"), "w", encoding="utf-8"), ensure_ascii=False); return jsonify(ok=True)
 @app.post("/api/dict/apply")
 def d_apply(): return jsonify(R.apply_dict(request.get_json(), dict_pairs()))
+def start_transcribe(pid, mid, size=None, lang="pl", apply=False):
+    P = jload(pid); src = os.path.join(pdir(pid), P["media"][mid]["file"]); size = size or fe_models.best_whisper() or "small"
+    def work(cb, cancel):
+        words = R.transcribe(src, size, lang, dict_pairs(), cb)
+        if apply:
+            def put(Q): Q["media"][mid]["words"] = words
+            modify(pid, put, "claude")
+        return words
+    return submit("transcribe", f"Transkrypcja ({size})", work)
+def start_mask(pid, mid, engine="auto", q="good", pref="auto"):
+    P = jload(pid); m = P["media"][mid]; d = pdir(pid)
+    return submit("mask", "Wycinanie osoby: "+m.get("name", mid), lambda cb, cancel: fe_seg.compute_mask(os.path.join(d, m["file"]), d, mid, m, engine, q, pref, cb, cancel))
 @app.post("/api/transcribe/<pid>/<mid>")
-def tr(pid, mid):
-    a = request.get_json() or {}; P = jload(pid); src = os.path.join(pdir(pid), P["media"][mid]["file"]); size = a.get("size") or fe_models.best_whisper() or "small"
-    return jsonify(job=submit("transcribe", f"Transkrypcja ({size})", lambda cb, cancel: R.transcribe(src, size, a.get("lang", "pl"), dict_pairs(), cb)))
+def tr(pid, mid): a = request.get_json() or {}; return jsonify(job=start_transcribe(pid, mid, a.get("size"), a.get("lang", "pl")))
 @app.post("/api/mask/<pid>/<mid>")
-def mk(pid, mid):
-    a = request.get_json() or {}; P = jload(pid); m = P["media"][mid]; d = pdir(pid)
-    return jsonify(job=submit("mask", "Wycinanie osoby: "+m.get("name", mid), lambda cb, cancel: fe_seg.compute_mask(os.path.join(d, m["file"]), d, mid, m, a.get("engine", "auto"), a.get("q", "good"), a.get("pref", "auto"), cb, cancel)))
+def mk(pid, mid): a = request.get_json() or {}; return jsonify(job=start_mask(pid, mid, a.get("engine", "auto"), a.get("q", "good"), a.get("pref", "auto")))
 @app.get("/api/mask/<pid>/<mid>")
 def mk_get(pid, mid): return jsonify(fe_seg.mask_meta(pdir(pid), mid) or {})
 @app.delete("/api/mask/<pid>/<mid>")
@@ -178,17 +261,20 @@ def frame(pid):
         b, note = R.preview_frame(a["project"], pdir(pid), float(a["t"]), bool(a.get("mask")), bool(a.get("before")))
         r = Response(b, mimetype="image/jpeg"); r.headers["X-Note"] = note.encode("ascii", "ignore").decode(); return r
     except Exception as e: traceback.print_exc(); return jsonify(error=str(e)), 500
-@app.post("/api/render/<pid>")
-def render(pid):
-    a = request.get_json(); P = a["project"]; d = pdir(pid); jl = []; base = safe(os.path.splitext(P.get("name", "film"))[0]); stamp = time.strftime("%H%M%S")
-    for preset in (a.get("presets") or ["reels"]):
-        prev = bool(a.get("preview")); name = f"{base}_{preset}{'_podglad' if prev else ''}_{stamp}.mp4"; rng = a.get("range"); outdir = d if prev else EXPORT
+def start_render(pid, P, presets, prev=False, rng=None):
+    d = pdir(pid); jl = []; base = safe(os.path.splitext(P.get("name", "film"))[0]); stamp = time.strftime("%H%M%S")
+    for preset in (presets or ["reels"]):
+        ext = ".mp4" if prev else R.export_spec(P, preset).get("ext", ".mp4")
+        name = f"{base}_{preset}{'_podglad' if prev else ''}_{stamp}{ext}"; outdir = d if prev else EXPORT
         def work(cb, cancel, preset=preset, name=name, prev=prev, rng=rng, outdir=outdir):
             path = os.path.join(outdir, name); r = R.render(P, d, path, preset, prev, rng, cb, cancel); return dict(name=name, path=path, **r)
         jid = submit("render", f"Eksport: {R.EXPORTS.get(preset, {}).get('name', 'podgląd') if not prev else 'podgląd 540p'}", work)
         if any(j["state"] == "run" and j["kind"] != "preview" for j in JOBS.values() if j["id"] != jid): JOBS[jid]["msg"] = "Czeka na zakończenie poprzedniego zadania (np. liczenia maski)."
         jl.append(jid)
-    return jsonify(jobs=jl, folder=EXPORT)
+    return jl
+@app.post("/api/render/<pid>")
+def render(pid):
+    a = request.get_json(); return jsonify(jobs=start_render(pid, a["project"], a.get("presets"), bool(a.get("preview")), a.get("range")), folder=EXPORT)
 @app.post("/api/reveal")
 def reveal(): reveal_path(request.get_json()["path"]); return jsonify(ok=True)
 @app.get("/api/export_file/<path:name>")
@@ -217,6 +303,11 @@ def tplframe(pid):
     try:
         b, bb = R.tpl_frame(a["project"], pdir(pid), float(a["t"]), a.get("ov"), BASE, int(a.get("w", 640)))
         r = Response(b, mimetype="image/jpeg"); r.headers["X-Bbox"] = json.dumps(bb) if bb else ""; return r
+    except Exception as e: traceback.print_exc(); return jsonify(error=str(e)), 500
+@app.post("/api/scope/<pid>")
+def scope(pid):
+    a = request.get_json()
+    try: return Response(R.scope_png(a["project"], pdir(pid), float(a["t"])), mimetype="image/png")
     except Exception as e: traceback.print_exc(); return jsonify(error=str(e)), 500
 @app.post("/api/srt/<pid>")
 def srt(pid):
@@ -251,6 +342,26 @@ def brand_file(name): return send_file(os.path.join(fe_core.BRAND, os.path.basen
 @app.post("/api/brand/font")
 def brand_font(): f = request.files["file"]; f.save(os.path.join(fe_core.FONTS, os.path.basename(f.filename))); return jsonify(name=os.path.basename(f.filename))
 
+# ------------------------------------------------------------------ Claude Code: serwer MCP (/mcp) i asystent w aplikacji
+from types import SimpleNamespace
+HOST = SimpleNamespace(VERSION=VERSION, USER=USER, EXPORT=EXPORT, JOBS=JOBS, ACTIVE=ACTIVE, LOCK=LOCK, jload=jload, jsave=jsave, pdir=pdir, new_project=new_project, safe=safe,
+    start_import=start_import, start_transcribe=start_transcribe, start_mask=start_mask, start_render=start_render, dict_pairs=dict_pairs, reveal=reveal_path,
+    list_projects=lambda: p_list().get_json())
+fe_mcp.register(app, HOST)
+def mcp_url(): return request.host_url.rstrip("/")+"/mcp"
+@app.get("/api/claude/status")
+def cl_status(): return jsonify(fe_claude.status(mcp_url()))
+@app.get("/api/claude/chat/<pid>")
+def cl_chat(pid): return jsonify(fe_claude.chat(pdir(pid)))
+@app.post("/api/claude/send/<pid>")
+def cl_send(pid):
+    a = request.get_json() or {}; text = (a.get("text") or "").strip()
+    if not text: return jsonify(error="pusty prompt"), 400
+    ACTIVE.update(pid=pid, by="ui"); d = pdir(pid); url = mcp_url()
+    return jsonify(job=submit("claude", "Claude: "+text[:40], lambda cb, cancel: fe_claude.run(d, pid, text, url, a.get("model") or "", cb, cancel)))
+@app.post("/api/claude/reset/<pid>")
+def cl_reset(pid): fe_claude.reset(pdir(pid)); return jsonify(ok=True)
+
 def free_port(p=8765):
     for q in range(p, p+50):
         with socket.socket() as s:
@@ -270,12 +381,14 @@ if __name__ == "__main__":
         import traceback; crash("Nie udało się uruchomić serwera lokalnego:\n"+traceback.format_exc())
     url = f"http://127.0.0.1:{port}"
     if not wait_ready(port): crash("Serwer lokalny nie odpowiada na "+url)
-    print("FancyEdit Studio działa na", url, flush=True)
+    try: open(os.path.join(USER, "port.txt"), "w").write(str(port))   # dla narzedzi zewnetrznych (adres MCP)
+    except OSError: pass
+    print("FancyEdit Studio działa na", url, "· MCP:", url+"/mcp", flush=True)
     try:
         import webview
         try: webview.settings["ALLOW_DOWNLOADS"] = True
         except Exception: pass
-        webview.create_window("FancyEdit Studio 2.0", url, width=1560, height=940, min_size=(1200, 720)); webview.start()
+        webview.create_window(f"FancyEdit Studio {VERSION}", url, width=1560, height=940, min_size=(1200, 720)); webview.start()
     except Exception:
         import traceback; print("Okno aplikacji niedostępne, otwieram przeglądarkę:\n"+traceback.format_exc(), flush=True)
         webbrowser.open(url)

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pl"><head><meta charset="utf-8"><title>FancyEdit Studio 2.0</title>
+<html lang="pl"><head><meta charset="utf-8"><title>FancyEdit Studio 3.0</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 @font-face{font-family:Pop;src:url(/assets/Poppins-Bold.ttf)}
@@ -72,15 +72,19 @@ footer{grid-column:1/4;background:var(--p);border-top:1px solid var(--ln);displa
 #gz .h.tl,#gz .h.br{cursor:nwse-resize}#gz .h.tr,#gz .h.bl{cursor:nesw-resize}#gz .h.rot{border-radius:50%;cursor:grab}
 #gd{position:absolute;inset:0;z-index:4;pointer-events:none}#gd i{position:absolute;mix-blend-mode:difference;background:#ffffff66}#gd i.v{top:0;bottom:0;width:1px}#gd i.hz{left:0;right:0;height:1px}#gd i.on{background:#fff;box-shadow:0 0 0 1px #fff}
 #pvmodal{z-index:95}
+#ruler .io{position:absolute;top:0;height:28px;background:var(--acc);opacity:.18;pointer-events:none}#ruler .mk{position:absolute;top:0;width:3px;height:28px;margin-left:-1px;pointer-events:none}
+#chat{flex:1;overflow:auto;min-height:120px;background:var(--bg);border:1px solid var(--ln);padding:8px;display:flex;flex-direction:column;gap:6px}
+.msg{display:flex;gap:8px;font-size:12px;line-height:17px;white-space:pre-wrap;word-break:break-word}.msg b{flex:none;width:44px;font:11px var(--mono);color:var(--mu);padding-top:1px}
+.msg.user span{color:var(--tx);font-weight:600}.msg.assistant span{color:var(--tx)}.msg.tool span{color:var(--mu);font:11px/15px var(--mono)}.msg.error span{color:#ff6b6b}
 </style></head><body>
-<header><b>FancyEdit 2.5</b><span id="pn" title="Zmień nazwę"></span><span class="sp"></span>
+<header><b>FancyEdit 3.0</b><span id="pn" title="Zmień nazwę"></span><span class="sp"></span>
 <button class="btn ic" id="bu" title="Cofnij (Ctrl+Z)">↶</button><button class="btn ic" id="br" title="Ponów (Ctrl+Shift+Z)">↷</button>
 <button class="btn" id="bimp">Importuj</button><button class="btn" data-m="jobs">Zadania <span class="bdg" id="jb">0</span></button><button class="btn pri" data-m="exp">Eksport</button>
 <div style="position:relative"><button class="btn" id="bmore">Więcej ▾</button><div id="mmenu" hidden><button data-m="models">Modele (pobieranie)</button><button data-m="brand">Marka (logo, kolory)</button><button data-m="proj">Projekty</button><button data-m="help">Pomoc i instrukcja</button><button data-act="theme">Motyw: jasny / ciemny</button></div></div></header>
 <aside><div id="tabs"></div><div id="panel"></div></aside>
 <main><div class="vw" id="vw"><video id="v" playsinline></video><div id="gfxph"></div><img id="fi" hidden><canvas id="bc" style="pointer-events:none"></canvas><div id="ov"><div id="ghost"></div><div id="cap"></div></div><div id="gd" hidden></div><div id="gz" hidden><div class="gb"></div><i class="h tl" data-h="tl"></i><i class="h tr" data-h="tr"></i><i class="h bl" data-h="bl"></i><i class="h br" data-h="br"></i><i class="h rot" data-h="rot"></i></div></div>
 <div class="ctl"><button class="btn" id="pp" style="width:68px">Play</button><span id="tm">0.0 / 0.0</span><button class="btn pri" id="bf">Odśwież podgląd</button><select id="pvq" title="Jakość podglądu"><option value="360">360p</option><option value="540">540p</option></select><span id="pvb" class="mu mono"></span><button class="btn" id="bm">Maska</button><button class="btn" id="bb">Przed/po</button><label class="mu" style="display:flex;gap:6px;align-items:center" title="Odświeżaj podgląd po zmianach"><input type="checkbox" id="auto">auto</label><label class="mu" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="gzg" checked>linie</label><label class="mu" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="gzs" checked>przyciągaj</label></div></main>
-<div class="rt"><div id="rtabs"><button data-r="tx" class="on">Transkrypt</button><button data-r="el">Element</button></div><div id="rbody"></div></div>
+<div class="rt"><div id="rtabs"><button data-r="tx" class="on">Transkrypt</button><button data-r="el">Element</button><button data-r="ai">Claude</button></div><div id="rbody"></div></div>
 <footer><div id="tl-l"><div>Wideo</div><div>Nakładki</div><div>Napisy</div><div>Słowa-klucze</div><div>Dźwięk</div><div>Muzyka</div></div>
 <div id="tl"><div id="tli"><div id="ruler"></div><div class="tk" style="top:28px" id="t-v"></div><div class="tk" style="top:68px" id="t-o"></div><div class="tk" style="top:108px" id="t-c"></div><div class="tk" style="top:148px" id="t-k"></div><div class="tk" style="top:188px" id="t-a"><canvas id="wv" height="40" style="position:absolute;left:0;top:0"></canvas></div><div class="tk" style="top:228px" id="t-m"></div><div id="ph"></div></div></div></footer>
 <div class="modal" id="mod"><div class="mbox"><header><b id="mt"></b><span class="sp"></span><button class="btn ic" id="mx">×</button></header><div class="mb" id="mb"></div></div></div>

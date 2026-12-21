@@ -4,18 +4,28 @@ on:
   push:
     branches: [main, master]
     tags: ["v*"]
+  pull_request:
 permissions:
   contents: write
 jobs:
   win:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: .\build_exe.bat
+          cache: pip
+      - name: Budowanie .exe (PyInstaller + ffmpeg)
+        run: .\build_exe.bat
         shell: cmd
+      - name: Test dymny (API, MCP, szablony, import, eksport)
+        shell: cmd
+        run: |
+          set PATH=%CD%\dist\FancyEditStudio;%PATH%
+          .buildvenv\Scripts\python tests\smoke.py
       - run: Compress-Archive -Path dist\FancyEditStudio -DestinationPath FancyEditStudio-win.zip
         shell: pwsh
       - uses: actions/upload-artifact@v4
@@ -27,3 +37,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: FancyEditStudio-win.zip
+          generate_release_notes: true

@@ -220,6 +220,59 @@ def t_banner(img, t, dur, p, c):
         rrect(img, x, y-h*.3+sl, x+h*.6, y+h*.3+sl, h*.12, col(c, p.get("accent"), "#ffffff"), 255, a); txt(img, c, p["step"], x+h*.3, y+sl, h*.42, (0, 0, 0), alpha=a); x += h*.82
     txt(img, c, p.get("text", ""), x, y+sl, h*.44, col(c, p.get("color"), "#ffffff"), "l", alpha=a, maxw=W*.94-x)
 
+def t_quote(img, t, dur, p, c):
+    W, H = c["W"], c["H"]; a = vis(t, dur, .4); acc = col(c, p.get("accent"), "#ffd600"); s = p.get("text", "")
+    if not s.strip(): return
+    sz, lines = fit_lines(s, W*.7, W*float(p.get("size", .062)), H*.3, c.get("font"), 6); th = len(lines)*sz*1.15; top = H*.075
+    bh = top+th+(H*.075 if p.get("author") else H*.035); bw = W*.86; x0 = (W-bw)/2
+    cy = H*float(p.get("y", .45)); y0 = cy-bh/2+(1-ease(t/.45))*H*.03
+    glass(img, x0, y0, x0+bw, y0+bh, W*.045, acc, a)
+    txt(img, c, "\u201d", x0+W*.1, y0+H*.045, W*.16, acc, alpha=a)
+    txt(img, c, "\n".join(lines), W/2, y0+top+th/2, sz, col(c, p.get("color")), alpha=a, shadow=2)
+    if p.get("author"): txt(img, c, "— "+p["author"], W/2, y0+bh-H*.035, W*.036, (225,225,225), alpha=a*ease((t-.35)/.4), maxw=bw*.8)
+
+def t_checklist(img, t, dur, p, c):
+    W, H = c["W"], c["H"]; a = vis(t, dur, .4); it = lines_of(p.get("items"))
+    if not it: return
+    y0 = H*float(p.get("y", .5)); rh = H*.068; gap = rh*1.18; per = max(.35, dur*.6/len(it)); acc = col(c, p.get("accent"), "#3ddc84")
+    if p.get("title"): txt(img, c, p["title"], W/2, y0-rh, W*.052, col(c, p.get("color")), alpha=a, stroke=3, maxw=W*.84, shadow=3)
+    marks = []
+    for i, s in enumerate(it):
+        q = ease((t-.15-i*per)/.3); cy = y0+i*gap; x0 = W*.08+(1-q)*W*.06
+        rrect(img, x0, cy-rh/2, W*.92, cy+rh/2, rh*.28, col(c, p.get("bg"), "#141418"), 225, a*q, shadow=6)
+        bx, r = x0+rh*.55, rh*.27; k = ease((t-.4-i*per)/.25); marks.append((bx, cy, r, k, q))
+        txt(img, c, s, x0+rh*1.05, cy, min(rh*.42, W*.045), col(c, p.get("color")), "l", alpha=a*q, maxw=W*.92-x0-rh*1.3)
+    ov = img.copy()
+    for bx, cy, r, k, q in marks:
+        if q <= 0: continue
+        cv2.circle(ov, (int(bx), int(cy)), int(r), acc[::-1] if k > 0 else (90, 90, 96), -1 if k > 0 else max(2, int(r*.18)), cv2.LINE_AA)
+        if k > 0:
+            p1, p2, p3 = np.array([bx-r*.45, cy+r*.02]), np.array([bx-r*.1, cy+r*.38]), np.array([bx+r*.5, cy-r*.35])   # ptaszek rysowany w dwoch ruchach
+            pts = [p1, p1+(p2-p1)*min(1, k*2)] + ([p2+(p3-p2)*(k-.5)*2] if k > .5 else [])
+            cv2.polylines(ov, [np.array(pts, np.int32)], False, (255, 255, 255), max(3, int(r*.28)), cv2.LINE_AA)
+    cv2.addWeighted(ov, a, img, 1-a, 0, img)
+
+def t_countdown(img, t, dur, p, c):
+    W, H = c["W"], c["H"]; n = max(1, int(float(p.get("from", 3) or 3))); per = dur/n; k = min(n-1, int(t/per)); lt = (t-k*per)/per
+    cx, cy, r = W*.5, H*float(p.get("y", .45)), W*float(p.get("size", .2)); acc = col(c, p.get("color"), "#ffffff"); a = clamp(min(t/.15, (dur-t)/.15))
+    ov = img.copy(); cv2.circle(ov, (int(cx), int(cy)), int(r), (0, 0, 0), -1, cv2.LINE_AA); cv2.addWeighted(ov, .35*a, img, 1-.35*a, 0, img)
+    ov = img.copy(); cv2.ellipse(ov, (int(cx), int(cy)), (int(r), int(r)), -90, 0, int(360*(1-lt)), acc[::-1], max(4, int(W*.01)), cv2.LINE_AA); cv2.addWeighted(ov, a, img, 1-a, 0, img)
+    txt(img, c, str(n-k), cx, cy, r*1.15, acc, alpha=a*min(1, (1-lt)*4), scale=.6+.4*back(lt/.35), shadow=4)
+    if p.get("label"): txt(img, c, p["label"], cx, cy+r+H*.045, W*.045, acc, alpha=a, stroke=3, maxw=W*.84)
+
+def t_compare(img, t, dur, p, c):
+    W, H = c["W"], c["H"]; a = vis(t, dur, .4); cy = H*float(p.get("y", .45)); bw, bh, g = W*.41, H*.19, W*.035
+    for side in (0, 1):
+        q = ease((t-side*.15)/.45); sl = (1-q)*W*.12*(-1 if side == 0 else 1); x0 = W/2-g/2-bw+sl if side == 0 else W/2+g/2+sl
+        ac = col(c, p.get("left_color" if side == 0 else "right_color"), "#ff5a5a" if side == 0 else "#3ddc84")
+        glass(img, x0, cy-bh/2, x0+bw, cy+bh/2, W*.035, ac, a*q, .8)
+        txt(img, c, p.get("left_value" if side == 0 else "right_value", ""), x0+bw/2, cy-bh*.1, W*.085, ac, alpha=a*q, shadow=3, maxw=bw*.86)
+        txt(img, c, p.get("left_label" if side == 0 else "right_label", ""), x0+bw/2, cy+bh*.28, W*.036, col(c, p.get("color")), alpha=a*q, maxw=bw*.86)
+    q = back(clamp((t-.35)/.4)); r = W*.06*q
+    if r > 2:
+        ov = img.copy(); cv2.circle(ov, (int(W/2), int(cy)), int(r), col(c, p.get("accent"), "#ffffff")[::-1], -1, cv2.LINE_AA); cv2.addWeighted(ov, a, img, 1-a, 0, img)
+        txt(img, c, "VS", W/2, cy, r*.85, (20, 20, 20), alpha=a)
+
 def P_(k, label, typ="text", d="", **kw): return dict(k=k, label=label, type=typ, default=d, **kw)
 Y = lambda d=.5: P_("y", "Pozycja Y", "num", d, min=0, max=1, step=.01)
 TEMPLATES = {
@@ -240,6 +293,10 @@ TEMPLATES = {
  "sticker": dict(name="Naklejka (karta ze znakiem)", cat="Akcenty", dur=2.5, fn=t_sticker, params=[P_("symbol", "Znak", "text", "?"), P_("color", "Kolor", "color", "#e62d2d"), P_("size", "Rozmiar", "num", .2, min=.08, max=.5, step=.01), P_("rot", "Obrót", "num", -10, min=-45, max=45, step=1), P_("x", "X", "num", .8, min=0, max=1, step=.01), Y(.3)]),
  "banner": dict(name="Pasek z podpisem", cat="Napisy", dur=3.5, fn=t_banner, params=[P_("step", "Numer", "text", "1"), P_("text", "Tekst", "text", "Opis kroku"), P_("bg", "Tło", "color", "#000000"), P_("accent", "Akcent", "color", "#ffffff"), P_("color", "Tekst", "color", "#ffffff"), Y(.955)]),
  "progress": dict(name="Pasek postępu", cat="Akcenty", dur=5.0, fn=t_progress, params=[P_("color", "Kolor", "color", "#ffffff"), Y(.985)]),
+ "quote": dict(name="Cytat", cat="Napisy", dur=4.0, fn=t_quote, params=[P_("text", "Cytat", "area", "Najlepszy moment na start był wczoraj. Drugi najlepszy jest dziś."), P_("author", "Autor", "text", ""), P_("accent", "Akcent", "color", "#ffd600"), P_("color", "Tekst", "color", "#ffffff"), P_("size", "Rozmiar", "num", .062, min=.03, max=.1, step=.002), Y(.45)]),
+ "checklist": dict(name="Lista z odhaczaniem", cat="Plansze", dur=5.0, fn=t_checklist, params=[P_("title", "Tytuł", "text", "Co musisz mieć"), P_("items", "Punkty (linia = jeden)", "area", "Plan nauki\nArkusze z lat ubiegłych\nDużo snu"), P_("accent", "Kolor ptaszka", "color", "#3ddc84"), P_("bg", "Tło wiersza", "color", "#141418"), P_("color", "Tekst", "color", "#ffffff"), Y(.5)]),
+ "countdown": dict(name="Odliczanie 3-2-1", cat="Akcenty", dur=3.0, fn=t_countdown, params=[P_("from", "Od", "num", 3, min=1, max=10, step=1), P_("label", "Podpis", "text", ""), P_("color", "Kolor", "color", "#ffffff"), P_("size", "Rozmiar", "num", .2, min=.08, max=.4, step=.01), Y(.45)]),
+ "compare": dict(name="Porównanie A vs B", cat="Dane", dur=4.0, fn=t_compare, params=[P_("left_label", "Lewa: opis", "text", "Bez planu"), P_("left_value", "Lewa: wartość", "text", "42%"), P_("right_label", "Prawa: opis", "text", "Z planem"), P_("right_value", "Prawa: wartość", "text", "91%"), P_("left_color", "Lewa: kolor", "color", "#ff5a5a"), P_("right_color", "Prawa: kolor", "color", "#3ddc84"), P_("accent", "Znaczek VS", "color", "#ffffff"), P_("color", "Tekst", "color", "#ffffff"), Y(.45)]),
 }
 def public_templates():
     return [dict(id=k, name=v["name"], cat=v["cat"], dur=v["dur"], full=bool(v.get("full")), params=v["params"]+[dict(k="font", label="Font", type="font", default="")]) for k, v in TEMPLATES.items()]

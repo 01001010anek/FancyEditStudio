@@ -1,4 +1,4 @@
-"""FancyEdit 2.0 - rdzen graficzny: kolory, look (tlo/osoba/grade), slowa-klucze, napisy, przejscia."""
+"""FancyEdit 3.0 - rdzen graficzny: kolory, look (tlo/osoba/grade), slowa-klucze, napisy, przejscia."""
 import os, sys, re, math
 import numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -108,7 +108,7 @@ def make_cfg(P):
         if c.get(f): st["cap"][f] = hexrgb(c[f])
     if "upper" in c: st["cap"]["upper"] = bool(c["upper"])
     st["capc"] = dict(on=c.get("on", True), words=max(1, int(c.get("words", 3) or 3)), y=float(c.get("y", .74)), size=float(c.get("size", .072)),
-                      anim=c.get("anim", "pop"), font=c.get("font"), safe=c.get("safe", True), avoid=c.get("avoid", False), cps=float(c.get("cps", 17) or 17), shadow=int(c.get("shadow", 3)))
+                      anim=c.get("anim", "pop"), font=c.get("font"), safe=c.get("safe", True), avoid=c.get("avoid", False), cps=float(c.get("cps", 17) or 17), shadow=int(c.get("shadow", 3)), box=bool(c.get("box")))
     return st
 
 def key_sprite(text, W, H, cfg):
@@ -171,7 +171,12 @@ def cap_sprite(texts, active, W, cfg):
     Wt, Ht = int(tot)+2*pad, int(size*1.4)+2*pad
     im = Image.new("RGBA", (Wt, Ht), (255,255,255,0)); d = ImageDraw.Draw(im); x = pad
     for i, w in enumerate(texts):
-        d.text((x, pad), w, font=f, fill=tuple(c["hl"] if i == active else c["color"])+(255,), stroke_width=max(2, size//14) if cc["shadow"] >= 0 else 0, stroke_fill=tuple(c["stroke"])+(255,)); x += ws[i]+gap
+        if cc.get("box") and i == active:   # tlo pod aktywnym slowem (styl "karaoke")
+            bx = d.textbbox((x, pad), w, font=f); e = size*.14
+            d.rounded_rectangle((bx[0]-e, bx[1]-e*.8, bx[2]+e, bx[3]+e*.8), radius=int(size*.22), fill=tuple(c["hl"])+(255,))
+            d.text((x, pad), w, font=f, fill=tuple(c["stroke"])+(255,))
+        else: d.text((x, pad), w, font=f, fill=tuple(c["hl"] if i == active else c["color"])+(255,), stroke_width=max(2, size//14) if cc["shadow"] >= 0 else 0, stroke_fill=tuple(c["stroke"])+(255,))
+        x += ws[i]+gap
     arr = np.array(im)
     if cc["shadow"] > 0:
         a = arr[..., 3].astype(np.float32)/255; sh = cv2.GaussianBlur(a, (0,0), max(1.5, size/16)); sh = cv2.warpAffine(sh, np.float32([[1,0,0],[0,1,cc["shadow"]]]), (Wt, Ht))
@@ -210,15 +215,27 @@ def draw_caps(img, t, ctx, W, H, mask=None):
             over(img, spr, (W-spr.shape[1])//2, int(yc*H-spr.shape[0]/2)+dy, a); return
 
 # ------------------------------------------------------------------ grade / look
-GRADE0 = dict(b=0, c=1, s=1, temp=0, tint=0, vig=0, grain=0, sharp=0)
+GRADE0 = dict(b=0, c=1, s=1, temp=0, tint=0, vig=0, grain=0, sharp=0, lift=0, gamma=1, gain=1, sh=0, hl=0, hue=0, la=0, ga=0)
 _VM = {}; _NZ = {}
+def grade_lut(g):
+    """Krzywe per kanal (BGR) w jednej tablicy 256x3: ekspozycja/kontrast/temperatura, cienie/swiatla, lift/gamma/gain z kolorami (kola barw)."""
+    x = np.arange(256, dtype=np.float32); offs = (g["b"]-g["temp"]*18, g["b"]+g["tint"]*14, g["b"]+g["temp"]*18)
+    lc = np.array(hexbgr(g.get("lc") or "#808080", (128,128,128)), np.float32)/255; gc = np.array(hexbgr(g.get("gc") or "#808080", (128,128,128)), np.float32)/255
+    out = []
+    for ch in range(3):
+        y = np.clip((x-128)*g["c"]+128+offs[ch], 0, 255)/255
+        y = y+g["sh"]*.3*(1-y)**3-g["hl"]*.3*y**3   # podnies cienie / przyciagnij swiatla
+        lo = g["lift"]*.35+g["la"]*.35*(lc[ch]-lc.mean()); hi = g["gain"]*(1+g["ga"]*.6*(gc[ch]-gc.mean()))
+        y = np.clip(lo+y*(hi-lo), 0, 1)**(1/max(.2, g["gamma"]))
+        out.append(np.clip(y*255, 0, 255))
+    return np.stack(out, 1).astype(np.uint8)
 def grade(img, g):
     g = {**GRADE0, **(g or {})}
-    if all(abs(g[k]-GRADE0[k]) < 1e-3 for k in GRADE0): return img.copy()
-    H, W = img.shape[:2]; x = np.arange(256, dtype=np.float32)
-    offs = (g["b"]-g["temp"]*18, g["b"]+g["tint"]*14, g["b"]+g["temp"]*18)
-    lut = np.stack([np.clip((x-128)*g["c"]+128+o, 0, 255) for o in offs], 1).astype(np.uint8)
-    out = cv2.LUT(img, lut.reshape(256, 1, 3))
+    if all(abs(float(g[k])-GRADE0[k]) < 1e-3 for k in GRADE0): return img.copy()
+    H, W = img.shape[:2]
+    out = cv2.LUT(img, grade_lut(g).reshape(256, 1, 3))
+    if abs(g["hue"]) > .5:
+        hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV); hsv[..., 0] = ((hsv[..., 0].astype(np.int16)+int(g["hue"]/2)) % 180).astype(np.uint8); out = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
     if abs(g["s"]-1) > .01:
         gr = cv2.cvtColor(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR); out = cv2.addWeighted(out, g["s"], gr, 1-g["s"], 0)
     if g["sharp"] > 0: out = cv2.addWeighted(out, 1+g["sharp"], cv2.GaussianBlur(out, (0,0), 2), -g["sharp"], 0)
@@ -304,3 +321,30 @@ def transition(kind, a, b, p):
             y0 = rng.randint(0, H-10); hh = rng.randint(10, max(11, H//12)); out[y0:y0+hh] = np.roll(out[y0:y0+hh], rng.randint(-amp-1, amp+1), 1)
         out[..., 2] = np.roll(out[..., 2], amp//2, 1); out[..., 0] = np.roll(out[..., 0], -amp//2, 1); return out
     return b if p >= 1 else a
+
+# ------------------------------------------------------------------ skopy (jak w Resolve: histogram RGB i waveform luminancji)
+def scopes(img, w=360, h=150):
+    sm = cv2.resize(img, (w, int(img.shape[0]*w/img.shape[1])), interpolation=cv2.INTER_AREA)
+    hist = np.zeros((h, 256, 3), np.uint8)
+    for ch, colr in enumerate(((255, 90, 60), (60, 220, 60), (60, 90, 255))):
+        hv = cv2.calcHist([sm], [ch], None, [256], [0, 256]).ravel(); hv = np.sqrt(hv/max(1, hv[2:254].max()))
+        for xx in range(256):
+            y0 = int(h-min(1, hv[xx])*(h-4)); hist[y0:, xx] = np.maximum(hist[y0:, xx], np.array(colr, np.uint8)//2)
+    hist = cv2.resize(hist, (w, h), interpolation=cv2.INTER_NEAREST)
+    luma = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY); wf = np.zeros((h, w), np.float32)
+    ys = (h-1-(luma.astype(np.int32)*(h-1)//255)); xs = np.broadcast_to(np.arange(w), luma.shape)
+    np.add.at(wf, (ys.ravel(), xs.ravel()), 1); wf = np.clip(np.sqrt(wf/max(1, luma.shape[0]*.05)), 0, 1)
+    wfi = cv2.merge([(wf*120).astype(np.uint8), (wf*255).astype(np.uint8), (wf*140).astype(np.uint8)])
+    for q in (.25, .5, .75): cv2.line(wfi, (0, int(h*q)), (w, int(h*q)), (60, 60, 60), 1); cv2.line(hist, (int(w*q), 0), (int(w*q), h), (60, 60, 60), 1)
+    cv2.putText(hist, "RGB", (6, 14), cv2.FONT_HERSHEY_SIMPLEX, .4, (200, 200, 200), 1, cv2.LINE_AA); cv2.putText(wfi, "Waveform", (6, 14), cv2.FONT_HERSHEY_SIMPLEX, .4, (200, 200, 200), 1, cv2.LINE_AA)
+    return np.concatenate([hist, np.full((4, w, 3), 30, np.uint8), wfi], 0)
+
+def clip_tf(img, tf, W, H, border=cv2.BORDER_CONSTANT):
+    """Transformacja klipu: pozycja (x, y w ulamkach), skala, obrot (stopnie), odbicie H/V."""
+    if not tf: return img
+    s, r, dx, dy = float(tf.get("s", 1) or 1), float(tf.get("r", 0) or 0), float(tf.get("x", 0) or 0)*W, float(tf.get("y", 0) or 0)*H
+    if tf.get("fh"): img = img[:, ::-1]
+    if tf.get("fv"): img = img[::-1]
+    if abs(s-1) < .001 and abs(r) < .01 and abs(dx) < .5 and abs(dy) < .5: return np.ascontiguousarray(img)
+    M = cv2.getRotationMatrix2D((W/2, H/2), -r, s); M[0, 2] += dx; M[1, 2] += dy
+    return cv2.warpAffine(np.ascontiguousarray(img), M, (W, H), flags=cv2.INTER_LINEAR, borderMode=border)

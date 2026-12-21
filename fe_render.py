@@ -74,7 +74,21 @@ EXPORTS = {
  "portrait": dict(name="Pion 4:5 1080×1350", w=1080, h=1350, fps=30, crf=18, codec="h264"),
  "wide": dict(name="Poziomo 1920×1080", w=1920, h=1080, fps=30, crf=18, codec="h264"),
  "hevc": dict(name="H.265 1080×1920 (mały plik)", w=1080, h=1920, fps=30, crf=22, codec="h265"),
+ "prores": dict(name="ProRes 422 1080×1920 (.mov do dalszej obróbki)", w=1080, h=1920, fps=30, crf=0, codec="prores", ext=".mov"),
+ "custom": dict(name="Własny (rozdzielczość, kl./s, jakość, kodek z ustawień eksportu)", w=1080, h=1920, fps=30, crf=18, codec="h264"),
+ "mp3": dict(name="Tylko dźwięk MP3", w=0, h=0, fps=30, crf=0, codec="audio", ext=".mp3"),
+ "wav": dict(name="Tylko dźwięk WAV", w=0, h=0, fps=30, crf=0, codec="audio", ext=".wav"),
 }
+def export_spec(P, preset):
+    ex = {**EXPORTS.get(preset, EXPORTS["reels"])}
+    if preset == "custom":
+        cu = (P.get("export") or {}).get("custom") or {}
+        for k in ("w", "h", "fps", "crf"):
+            if cu.get(k): ex[k] = int(cu[k])
+        if cu.get("codec") in ("h264", "h265", "prores"): ex["codec"] = cu["codec"]
+        if ex["codec"] == "prores": ex["ext"] = ".mov"
+        ex["w"], ex["h"] = max(16, ex["w"]//2*2), max(16, ex["h"]//2*2)
+    return ex
 
 # ------------------------------------------------------------------ timeline
 def _subtract(segs, cuts):
@@ -145,8 +159,8 @@ def plan_json(P, fps=30):
 # ------------------------------------------------------------------ dekodowanie
 def geo(w, h, W, H, fx=.5):
     sc = max(W/w, H/h); CW, CH = int(math.ceil(w*sc)), int(math.ceil(h*sc)); return CW, CH, int(round((CW-W)*fx)), int(round((CH-H)*.5))
-def decode(src, s, d, n, speed, fps, lut, cwd, CW, CH, crop, nout=None):
-    vf = ",".join(([f"lut3d={lut}"] if lut else []) + [f"setpts=PTS/{speed}", f"fps={fps}", f"scale={CW}:{CH}"] + ([f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []))
+def decode(src, s, d, n, speed, fps, lut, cwd, CW, CH, crop, nout=None, pre=None):
+    vf = ",".join(([f"lut3d={lut}"] if lut else []) + ([pre] if pre else []) + [f"setpts=PTS/{speed}", f"fps={fps}", f"scale={CW}:{CH}"] + ([f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []))
     w, h = (crop[0], crop[1]) if crop else (CW, CH)
     cmd = ["ffmpeg","-v","error","-ss",f"{s:.4f}"] + (["-t",f"{d:.4f}"] if d else []) + ["-i",src,"-an","-vf",vf,"-frames:v",str(n),"-f","rawvideo","-pix_fmt","bgr24","-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, creationflags=NOWIN); sz = w*h*3; last = None
@@ -187,20 +201,25 @@ class Renderer:
     def mcache(self, mid):
         if mid not in self.masks: self.masks[mid] = fe_seg.MaskCache(self.pdir, mid)
         return self.masks[mid]
+    @staticmethod
+    def pre(c):   # stabilizacja (ffmpeg deshake) per klip
+        st = float(c.get("stab") or 0)
+        r = 16*(1+int(round(min(1, st)*3)))   # ffmpeg: wielokrotnosc 16, max 64
+        return f"deshake=rx={r}:ry={r}:edge=mirror" if st > 0 else None
     def _gen(self, plan):
-        c = plan["c"]; mid = c["media"]; m = self.P["media"][mid]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"
+        c = plan["c"]; mid = c["media"]; m = self.P["media"][mid]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"; pre = self.pre(c)
         if m["kind"] == "video": CW, CH, ox, oy = geo(*self.mdim(mid), self.W, self.H, float(rf.get("x", .5)))
         for sg in plan["segs"]:
             if sg["kind"] == "img":
                 im = cover(cv2.imread(self.mpath(mid)), self.W, self.H)
                 for _ in range(sg["n"]): yield im, 0.0, None
             elif sg["kind"] == "frz":
-                fr = next(decode(self.mpath(mid), sg["s"], 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy)), None)
+                fr = next(decode(self.mpath(mid), sg["s"], 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy), pre=pre), None)
                 if fr is None: fr = np.zeros((self.H, self.W, 3), np.uint8)
                 for _ in range(sg["n"]): yield fr, sg["s"], (CW, CH) if track else None
             else:
-                crop = None if track else (self.W, self.H, ox, oy); j = 0
-                for fr in decode(self.mpath(mid), sg["s"], sg["d"], sg["n"], sp, self.fps, self.lut, self.pdir, CW, CH, crop):
+                crop = None if track else (self.W, self.H, ox, oy); j = 0; fr = np.zeros((self.H, self.W, 3), np.uint8)
+                for fr in decode(self.mpath(mid), sg["s"], sg["d"], sg["n"], sp, self.fps, self.lut, self.pdir, CW, CH, crop, pre=pre):
                     yield fr, sg["s"]+j*sp/self.fps, (CW, CH) if track else None; j += 1
                 while j < sg["n"]: yield fr, sg["s"]+j*sp/self.fps, (CW, CH) if track else None; j += 1
     def clip_frame(self, plan, i):
@@ -217,7 +236,7 @@ class Renderer:
             sg = sg or plan["segs"][0]; sp = plan["sp"]; rf = c.get("reframe") or {}; track = rf.get("mode") == "track"
             if sg["kind"] == "img": return cover(cv2.imread(self.mpath(c["media"])), self.W, self.H), 0.0, None
             CW, CH, ox, oy = geo(*self.mdim(c["media"]), self.W, self.H, float(rf.get("x", .5))); ts = sg["s"]+(j*sp/self.fps if sg["kind"] == "vid" else 0)
-            fr = next(decode(self.mpath(c["media"]), ts, 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy)), None)
+            fr = next(decode(self.mpath(c["media"]), ts, 0, 1, 1, self.fps, self.lut, self.pdir, CW, CH, None if track else (self.W, self.H, ox, oy), pre=self.pre(c)), None)
             if fr is None: fr = np.zeros((self.H, self.W, 3), np.uint8)
             canvas = (CW, CH) if track else None
         if canvas is not None:  # reframe sledzacy: okno wokol srodka maski
@@ -251,6 +270,7 @@ class Renderer:
             for si, s in enumerate(plan["segs"]):
                 if s["off"] <= i < s["off"]+s["n"]: k = si; break
             if k % 2 == 1: z = float(c.get("punch") or self.mo.get("punch", 1.06))
+        if c.get("kb"): z *= 1+float(c["kb"])*ease(i/max(1, plan["n"]-1))   # Ken Burns: powolny zoom przez caly klip
         kf = sorted(c.get("zoom") or [], key=lambda a: a["t"]); t = i/self.fps
         if kf:
             if t <= kf[0]["t"]: z *= kf[0]["z"]
@@ -298,16 +318,43 @@ class Renderer:
     def clip_img(self, plan, i, T):
         W, H = self.W, self.H
         if plan["kind"] == "gfx":
-            img = np.zeros((H, W, 3), np.uint8); c = plan["c"]; fe_tpl.draw(c.get("tpl", "title"), img, i/self.fps, plan["n"]/self.fps, c.get("p"), self.c); return img
+            img = np.zeros((H, W, 3), np.uint8); c = plan["c"]; fe_tpl.draw(c.get("tpl", "title"), img, i/self.fps, plan["n"]/self.fps, c.get("p"), self.c); return self.fade(plan, i, img)
         fr, ts, _ = self.clip_frame(plan, i); z = self.zoom_at(plan, i)
         act = [k for k in self.keys if k["t0"] <= T <= k["t1"]+EXIT and self.cfg["kmode"] == "behind"]
         m = self.window_mask(plan, ts, fr) if plan["kind"] == "video" and self.need_mask(T, bool(act)) else None
         if z != 1: fr = zoom_img(fr, z); m = zoom_img(m, z) if m is not None else None
+        c = plan["c"]
+        if c.get("tf"): fr = clip_tf(fr, c["tf"], W, H); m = clip_tf(m, c["tf"], W, H) if m is not None else None
         if m is not None: self.last_mask = m
         behind = (lambda cv: [draw_key(cv, k, T, self.cfg, W, H) for k in act]) if act and m is not None else None
-        return apply_look(fr, m, self.look, W, H, self.bgmedia(T), behind)
+        return self.fade(plan, i, apply_look(fr, m, self.clip_look(c), W, H, self.bgmedia(T), behind))
+    def clip_look(self, c):
+        """Korekta kolorow tego klipu nakladana na globalny look (jak grading per klip w Resolve)."""
+        g = c.get("grade")
+        if not g: return self.look
+        lk = dict(self.look); lk["gp"] = {**(lk.get("gp") or {}), **g}
+        if lk.get("gb"): lk["gb"] = {**lk["gb"], **g}
+        return lk
+    def fade(self, plan, i, img):
+        c = plan["c"]; fi, fo = float(c.get("fin") or 0), float(c.get("fout") or 0)
+        if not fi and not fo: return img
+        t, d = i/self.fps, plan["n"]/self.fps; a = min(1.0, t/fi if fi else 1.0, (d-t)/fo if fo else 1.0)
+        return img if a >= 1 else (img.astype(np.float32)*max(0.0, a)).astype(np.uint8)
+    @staticmethod
+    def kf_at(ov, t):
+        """Klatki kluczowe nakladki: [{t, x, y, s, r, op}] -> interpolacja z wygladzeniem."""
+        kf = sorted(ov.get("kf") or [], key=lambda k: k["t"])
+        if not kf: return ov.get("tf") or {}, float(ov.get("op", 1))
+        def val(k, f, d): return float(k.get(f, d) if k.get(f) is not None else d)
+        if t <= kf[0]["t"]: a = b = kf[0]; q = 0
+        elif t >= kf[-1]["t"]: a = b = kf[-1]; q = 0
+        else:
+            a, b = next((a, b) for a, b in zip(kf, kf[1:]) if a["t"] <= t <= b["t"]); q = (t-a["t"])/max(1e-3, b["t"]-a["t"]); q = q*q*(3-2*q)
+        tf = {f: val(a, f, d)+(val(b, f, d)-val(a, f, d))*q for f, d in (("x", 0), ("y", 0), ("s", 1), ("r", 0))}
+        return tf, val(a, "op", 1)+(val(b, "op", 1)-val(a, "op", 1))*q
     @staticmethod
     def uni(ov):
+        if ov.get("kf"): return True
         tf = ov.get("tf") or {}
         return bool(abs(float(tf.get("s", 1))-1) > .001 or float(tf.get("r", 0)) or float(tf.get("x", 0)) or float(tf.get("y", 0)) or abs(float(ov.get("op", 1))-1) > .001 or ov.get("ain", "auto") != "auto" or ov.get("aout", "auto") != "auto")
     def _layer(self, ov, t, dur):
@@ -318,7 +365,7 @@ class Renderer:
     def _matte(self, ov, t, dur):
         W, H = self.W, self.H; al, pm = self._layer(ov, t, dur); ys, xs = np.where(al > .03)
         if len(xs) == 0: return None
-        cx, cy = (xs.min()+xs.max())/2, (ys.min()+ys.max())/2; tf = ov.get("tf") or {}; s = float(tf.get("s", 1)); r = float(tf.get("r", 0)); dx = float(tf.get("x", 0))*W; dy = float(tf.get("y", 0))*H; op = float(ov.get("op", 1)); ad = max(.05, float(ov.get("ad", .4)))
+        cx, cy = (xs.min()+xs.max())/2, (ys.min()+ys.max())/2; tf, op = self.kf_at(ov, t); s = float(tf.get("s", 1)); r = float(tf.get("r", 0)); dx = float(tf.get("x", 0))*W; dy = float(tf.get("y", 0))*H; ad = max(.05, float(ov.get("ad", .4)))
         for style, f in ((ov.get("ain", "auto"), ease(t/ad)), (ov.get("aout", "auto"), ease((dur-t)/ad))):
             if f >= 1 or style == "auto": continue
             if style == "fade": op *= f
@@ -342,7 +389,7 @@ class Renderer:
             if m: al2, pm2, op, _ = m; img[:] = np.clip(img.astype(np.float32)*(1-al2[..., None]*op)+pm2*op, 0, 255).astype(np.uint8)
             return
         if ov.get("media") not in self.P["media"]: return
-        a = min(ease(t/.25), ease((dur-t)/.25)); fit = ov.get("fit", "cover"); kw = dict(loop=bool(ov.get("loop", True)), src_in=float(ov.get("src_in", 0)))
+        a = min(ease(t/.25), ease((dur-t)/.25))*float(ov.get("op", 1)); fit = ov.get("fit", "cover"); kw = dict(loop=bool(ov.get("loop", True)), src_in=float(ov.get("src_in", 0)))
         if fit == "cover":
             fr = self.ov_frame(("ov", ov["id"]), ov["media"], T, ov["t0"], **kw)
             over(img, np.concatenate([fr[..., ::-1], np.full(fr.shape[:2]+(1,), 255, np.uint8)], 2), 0, 0, a); return
@@ -414,7 +461,7 @@ def atempo(sp):
     while sp < .5: out.append("atempo=0.5"); sp /= .5
     out.append(f"atempo={sp:.4f}"); return ",".join(out)
 
-def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="192k"):
+def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="192k", acodec=None):
     A = P.get("audio") or {}; media = P.get("media", {}); inputs, fc, vparts = [], [], []; total = tl["total"]/fps
     def inp(path, pre=None): inputs.extend((pre or [])+["-i", path]); return len(inputs and [x for x in inputs if x == "-i"])-1
     mi = {}
@@ -429,9 +476,13 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="
             ch = f"[{k}:a]atrim=start={sg['s']:.4f}:duration={sg['d']:.4f},asetpts=PTS-STARTPTS"
             if abs(pl["sp"]-1) > .01: ch += ","+atempo(pl["sp"])
             if si == 0 and pl["ov"]: ch += f",afade=t=in:st=0:d={pl['ov']/fps:.3f}"
+            elif si == 0 and c.get("fin"): ch += f",afade=t=in:st=0:d={float(c['fin']):.3f}"
             if sg is pl["segs"][-1] and nxt and nxt["ov"]: dd = sg["n"]/fps; ch += f",afade=t=out:st={max(0, dd-nxt['ov']/fps):.3f}:d={nxt['ov']/fps:.3f}"
+            elif sg is pl["segs"][-1] and c.get("fout"): dd = sg["n"]/fps; fo = min(float(c["fout"]), dd); ch += f",afade=t=out:st={max(0, dd-fo):.3f}:d={fo:.3f}"
             ms = int((pl["start"]+sg["off"])/fps*1000); lab = f"v{len(vparts)}"; fc.append(f"{ch},volume={vol},adelay={ms}|{ms}[{lab}]"); vparts.append(lab)
     dn = {"light": ",afftdn=nr=6:nf=-50", "strong": ",afftdn=nr=14:nf=-40"}.get(A.get("denoise", "light"), "")
+    dn += {"clear": ",equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1:g=3", "warm": ",equalizer=f=150:t=q:w=1:g=3,equalizer=f=6500:t=q:w=1:g=-2",
+           "deess": ",equalizer=f=6500:t=q:w=2:g=-5"}.get(A.get("eq", "none"), "")
     if vparts:
         fc.append("".join(f"[{l}]" for l in vparts)+f"amix=inputs={len(vparts)}:normalize=0:dropout_transition=0,highpass=f=80{dn},acompressor=threshold=-18dB:ratio=3:attack=5:release=120[voice]")
     # SFX
@@ -441,7 +492,7 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="
         for pl in tl["plans"]:
             if pl["ov"]: sfx.append((whoosh, pl["start"]/fps))
         for ov in tl["overlays"]:
-            if ov["kind"] == "graphic" and ov.get("tpl") in ("popup", "sticker", "stat", "cta", "lower3", "pills"): sfx.append((pop, ov["t0"]))
+            if ov["kind"] == "graphic" and ov.get("tpl") in ("popup", "sticker", "stat", "cta", "lower3", "pills", "checklist", "compare", "quote"): sfx.append((pop, ov["t0"]))
     sl = []
     for path, t in sfx[:40]:
         k = inp(path); ms = int(max(0, t)*1000); lab = f"s{len(sl)}"; fc.append(f"[{k}:a]volume={float(A.get('sfx_vol', .5))},adelay={ms}|{ms}[{lab}]"); sl.append(lab)
@@ -452,7 +503,8 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="
         m = media.get(mu.get("media"))
         if not m: continue
         k = inp(os.path.join(pdir, m["file"]), ["-stream_loop", "-1"]); t0 = float(mu.get("t0", 0)); dur = float(mu.get("dur") or max(.1, total-t0)); ms = int(t0*1000); lab = f"m{len(ml)}"
-        fc.append(f"[{k}:a]atrim=duration={dur:.3f},asetpts=PTS-STARTPTS,volume={float(mu.get('vol', .18))},afade=t=in:d=0.4,afade=t=out:st={max(0, dur-1.5):.3f}:d=1.5,adelay={ms}|{ms}[{lab}]"); ml.append(lab)
+        si, fi, fo = float(mu.get("src_in") or 0), float(mu.get("fi", .4) or 0), float(mu.get("fo", 1.5) or 0)
+        fc.append(f"[{k}:a]atrim=start={si:.3f}:duration={dur:.3f},asetpts=PTS-STARTPTS,volume={float(mu.get('vol', .18))}" + (f",afade=t=in:d={fi:.3f}" if fi else "") + (f",afade=t=out:st={max(0, dur-fo):.3f}:d={fo:.3f}" if fo else "") + f",adelay={ms}|{ms}[{lab}]"); ml.append(lab)
     if ml: fc.append("".join(f"[{l}]" for l in ml)+(f"amix=inputs={len(ml)}:normalize=0[musb]" if len(ml) > 1 else "anull[musb]"))
     final = []
     if vparts:
@@ -463,18 +515,25 @@ def build_audio(P, pdir, tl, fps, out_wav, rng=None, cb=None, pathfn=None, abr="
     if not final: return None
     fc.append("".join(f"[{l}]" for l in final)+f"amix=inputs={len(final)}:normalize=0:duration=longest[mix]")
     tail = "[mix]"+(f"atrim=start={rng[0]:.3f}:end={rng[1]:.3f},asetpts=PTS-STARTPTS," if rng else "")+("loudnorm=I=-14:TP=-1.5:LRA=11," if A.get("norm", True) else "")+f"atrim=duration={total:.3f}[aout]"
-    fc.append(tail); run_graph(inputs, ";\n".join(fc), ["-map", "[aout]", "-c:a", "aac", "-b:a", abr, out_wav], out_wav); return out_wav
+    fc.append(tail); run_graph(inputs, ";\n".join(fc), ["-map", "[aout]"]+(acodec or ["-c:a", "aac", "-b:a", abr])+[out_wav], out_wav); return out_wav
 
 # ------------------------------------------------------------------ eksport
 def render(P, pdir, out_path, preset="reels", preview=False, rng=None, cb=None, cancel=None, pw=None):
-    cb = cb or (lambda *a: None); ex = {**EXPORTS.get(preset, EXPORTS["reels"])}
+    cb = cb or (lambda *a: None); ex = export_spec(P, preset)
     if preview: W, H = canvas_wh(P, pw or 540); fps, crf, codec = 24, (30 if (pw or 540) <= 400 else 26), "h264"
     else: W, H, fps, crf, codec = ex["w"], ex["h"], ex.get("fps", 30), ex.get("crf", 18), ex.get("codec", "h264")
+    if codec == "audio":   # eksport samego dzwieku
+        tl = build(P, fps)
+        if tl["total"] < 2: raise RuntimeError("Oś czasu jest pusta.")
+        cb(.2, "Miksuję dźwięk…"); ac = ["-c:a", "libmp3lame", "-b:a", "256k"] if out_path.endswith(".mp3") else ["-c:a", "pcm_s16le"]
+        if not build_audio(P, pdir, tl, fps, out_path, rng, None, None, acodec=ac): raise RuntimeError("Projekt nie ma dźwięku.")
+        cb(1, "Gotowe"); return dict(note="")
     R = Renderer(P, pdir, W, H, fps, True, False, preview); N = R.tl["total"]
     if N < 2: raise RuntimeError("Oś czasu jest pusta.")
-    a, b = (int(rng[0]*fps), int(rng[1]*fps)) if rng else (0, N); b = min(b, N); vtmp = out_path+".v.mp4"
-    enc = ["libx265", "-tag:v", "hvc1"] if codec == "h265" else ["libx264"]
-    elog = open(vtmp+".log", "w"); ff = subprocess.Popen(["ffmpeg","-y","-f","rawvideo","-pix_fmt","bgr24","-s",f"{W}x{H}","-r",str(fps),"-i","-","-c:v"]+enc+["-preset","ultrafast" if preview else "veryfast","-crf",str(crf),"-pix_fmt","yuv420p",vtmp], stdin=subprocess.PIPE, stderr=elog, creationflags=NOWIN)
+    a, b = (int(rng[0]*fps), int(rng[1]*fps)) if rng else (0, N); b = min(b, N); vtmp = out_path+".v"+(".mov" if codec == "prores" else ".mp4")
+    if codec == "prores": enc = ["prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"]
+    else: enc = (["libx265", "-tag:v", "hvc1"] if codec == "h265" else ["libx264"])+["-preset", "ultrafast" if preview else "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
+    elog = open(vtmp+".log", "w"); ff = subprocess.Popen(["ffmpeg","-y","-f","rawvideo","-pix_fmt","bgr24","-s",f"{W}x{H}","-r",str(fps),"-i","-","-c:v"]+enc+[vtmp], stdin=subprocess.PIPE, stderr=elog, creationflags=NOWIN)
     t0 = time.time()
     def fftail():
         try: elog.flush(); return open(vtmp+".log", errors="ignore").read()[-400:]
@@ -514,6 +573,10 @@ def preview_frame(P, pdir, T, mask_view=False, before=False, W=540):
         pl = act[-1]; fr, ts, _ = R.clip_frame(pl, n-pl["start"]); m = R.window_mask(pl, ts, fr); img = cv2.cvtColor((m*255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
     else: img = R.frame(n)
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88]); return buf.tobytes(), " ".join(sorted(R.notes))
+
+def scope_png(P, pdir, T, W=540):
+    W, H = canvas_wh(P, W); R = Renderer(P, pdir, W, H, 30, False); n = max(0, min(int(round(T*30)), max(0, R.tl["total"]-1)))
+    ok, buf = cv2.imencode(".png", scopes(R.frame(n, graphics=False))); return buf.tobytes()
 
 def tpl_frame(P, pdir, T, ovid, cache, W=640):
     """Pojedyncza klatka do edytora grafik: baza (bez grafik) z cache + szybkie rysowanie grafik. -> (jpeg, bbox wybranej nakladki)."""

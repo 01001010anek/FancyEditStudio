@@ -1,4 +1,4 @@
-/* FancyEdit 2.0 - rdzen: stan, projekt, plan, odtwarzacz, timeline */
+/* FancyEdit 3.0 - rdzen: stan, projekt, plan, odtwarzacz, timeline */
 document.documentElement.dataset.theme=localStorage.getItem("fe_theme")||"dark";
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],v=$("#v");
 const J=(u,b,m)=>fetch(u,b!==undefined?{method:m||"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{}).then(r=>r.json());
@@ -16,14 +16,23 @@ const vmedia=()=>Object.entries(S.media).filter(([k,m])=>m.kind==="video");
 /* ---------- undo / zapis ---------- */
 const state=()=>JSON.stringify(S);
 function snap(){U.push(state());if(U.length>60)U.shift();R=[]}
-function restore(s){S=JSON.parse(s);touch(true,true);renderAll()}
+function restore(s){const rv=S.rev;S=JSON.parse(s);S.rev=rv;touch(true,true);renderAll()}
 function undo(){if(U.length){R.push(state());restore(U.pop())}}function redo(){if(R.length){U.push(state());restore(R.pop())}}
-function save(){clearTimeout(saveT);saveT=setTimeout(()=>J("/api/project/"+S.id,S),500)}
+let saving=0;
+function save(){clearTimeout(saveT);saveT=setTimeout(doSave,500)}
+async function doSave(){saveT=null;if(!S)return;saving++;try{const r=await J("/api/project/"+S.id,S);if(r.conflict)applyExternal(r.project,r.origin);else if(r.rev)S.rev=r.rev}catch(e){toast("Nie udało się zapisać projektu: "+e.message,8000)}finally{saving--}}
+async function saveNow(){clearTimeout(saveT);await doSave()}
+/* zmiany z zewnatrz (Claude Code przez MCP, zadania, przywrocenie kopii) - wczytaj na zywo, Ctrl+Z cofa */
+function applyExternal(P,origin){if(!P||!P.id)return;snap();S=P;HC=curHash();$("#pn").textContent=S.name;if(SEL&&SEL.t==="clip"&&!S.seq.some(c=>c.id===SEL.id))SEL=null;if(SEL&&SEL.t==="ov"&&!S.over.some(o=>o.id===SEL.id))SEL=null;
+ refreshPlan(true);renderAll();if(!playing)place(TL);toast(origin==="claude"?"Claude zmienił projekt (Ctrl+Z cofa)":origin==="restore"?"Przywrócono kopię zapasową":"Projekt zaktualizowany",3500);schedulePreview()}
+async function syncExternal(){if(!S||saveT||saving)return;const r=await J("/api/rev/"+S.id);if(saveT||saving)return;
+ if(r.active&&r.active!==S.id&&r.active_by==="claude"){await load(r.active);toast("Claude otworzył projekt: "+S.name,5000);return}
+ if(r.rev>(S.rev||0)&&r.origin!=="ui"){const P=await J("/api/project/"+S.id);if(!saveT&&!saving)applyExternal(P,r.origin)}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const hashS=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return (h>>>0).toString(36)};
-const curHash=()=>hashS(JSON.stringify(S,(k,v)=>k==="name"||k==="id"?undefined:v));
+const curHash=()=>hashS(JSON.stringify(S,(k,v)=>k==="name"||k==="id"||k==="rev"?undefined:v));
 const pvFresh=()=>!!(PV&&PV.key===HC);
-function touch(plan=true,fx=true){save();HC=curHash();if(plan)refreshPlan();if(wasFresh&&!pvFresh()){wasFresh=false;if(!playing)place(TL)}badge();if(fx)schedulePreview();if(typeof feTouch==="function")feTouch()}
+function touch(plan=true,fx=true){save();if(typeof scopeSoon==="function")scopeSoon();HC=curHash();if(plan)refreshPlan();if(wasFresh&&!pvFresh()){wasFresh=false;if(!playing)place(TL)}badge();if(fx)schedulePreview();if(typeof feTouch==="function")feTouch()}
 function badge(msg){const e=$("#pvb");if(!e)return;if(msg!==undefined)PVMSG=msg;e.textContent=pvFresh()?"podgląd z efektami ✓":(PVMSG||"podgląd nieaktualny")}
 function schedulePreview(force){clearTimeout(pvT);if(!S||!PLAN)return;if(!force&&(!$("#auto").checked||playing))return;pvT=setTimeout(renderPreview,force?0:2200)}
 function pvModal(show,p,msg){const m=$("#pvmodal");m.classList.toggle("on",!!show);if(show){$("#pvbar").style.width=(p*100)+"%";$("#pvtxt").textContent=msg||Math.round(p*100)+"%"}}
@@ -44,7 +53,7 @@ async function init(){
  pollJobs();
 }
 async function newProject(name,canvas){S=await J("/api/project",{name:name||"Nowy projekt",canvas:canvas||"9:16"});location.hash=S.id;await afterLoad()}
-async function load(pid){S=await J("/api/project/"+pid);if(!S.id)throw 0;location.hash=pid;await afterLoad()}
+async function load(pid){S=await J("/api/project/"+pid+"?ui=1");if(!S.id)throw 0;location.hash=pid;await afterLoad()}
 async function afterLoad(){U=[];R=[];SEL=null;TL=0;PK={};PV=null;pvJob=null;wasFresh=false;v.removeAttribute("src");v.dataset.u="";$("#pn").textContent=S.name;setCanvas();PLAN=await J("/api/plan/"+S.id,S);HC=curHash();renderAll();place(0);schedulePreview();startTourIfFirst()}
 function setCanvas(){const[a,b]=S.canvas.split(":").map(Number),vw=$("#vw");vw.style.aspectRatio=a+"/"+b;const mh=$("main").clientHeight-48;vw.style.height=Math.min(mh,($("main").clientWidth-20)*b/a)+"px";vw.style.width=(parseFloat(vw.style.height)*a/b)+"px"}
 addEventListener("resize",()=>S&&setCanvas());
@@ -65,7 +74,7 @@ function place(t){
  if(c&&c.kind==="image"){gp.style.background=`center/cover url(${fileURL(S.media[cl.media].file)})`;gp.textContent=""}
  curKey=c?c.idx+":g":""
 }
-function seek(t){playing=false;TL=clamp(t,0,PLAN.total);place(TL);ui();autoFx();$("#pp").textContent="Play";if(typeof feSync==="function")feSync()}
+function seek(t){playing=false;TL=clamp(t,0,PLAN.total);place(TL);ui();autoFx();if(typeof scopeSoon==="function")scopeSoon();$("#pp").textContent="Play";if(typeof feSync==="function")feSync()}
 function play(){if(!PLAN||!PLAN.total)return;if(TL>=PLAN.total-.05)TL=0;playing=true;last=performance.now();clearFx();if(typeof feHide==="function")feHide();place(TL);$("#pp").textContent="Pauza"}
 function stop(){playing=false;v.pause();$("#pp").textContent="Play";autoFx()}
 $("#pp").onclick=()=>playing?stop():play();
@@ -98,7 +107,7 @@ function ui(){
  if(!S||!PLAN)return;const st=INFO.styles.find(s=>s.id===S.style),cap=$("#cap"),gh=$("#ghost"),cc=S.cap||{};
  $("#tm").textContent=TL.toFixed(1)+" / "+PLAN.total.toFixed(1);$("#ph").style.left=TL*pps+"px";
  let h="";if(cc.on!==false&&!pvFresh()&&!FM){const ch=PLAN.chunks.find(c=>TL>=c.t0&&TL<c.t1);if(ch){const ws=PLAN.words.filter(w=>w.s>=ch.t0-.01&&w.e<=ch.t1+.3),a=ws.filter(w=>w.s<=TL).length-1;
-  h=ws.map((w,i)=>`<span style="color:${i===a?(cc.hl||st.hl):(cc.color||st.color)}">${esc((cc.upper??st.upper)?w.w.toUpperCase():w.w)}</span>`).join(" ")}}
+  h=ws.map((w,i)=>`<span style="${i===a&&cc.box?`background:${cc.hl||st.hl};color:${cc.stroke||st.stroke};-webkit-text-stroke:0;padding:0 .15em;border-radius:.2em`:`color:${i===a?(cc.hl||st.hl):(cc.color||st.color)}`}">${esc((cc.upper??st.upper)?w.w.toUpperCase():w.w)}</span>`).join(" ")}}
  cap.innerHTML=h;cap.style.top=((cc.y??.74)*100)+"%";
  const k=PLAN.keys.find(k=>TL>=k.t0&&TL<=k.t1),km=(S.key&&S.key.place)||st.kmode;
  if(k&&!pvFresh()&&!FM){gh.style.display="block";gh.style.top=((S.key?.ky??st.ky)*100)+"%";gh.style.color=S.key?.color||(st.kcolor==="#18181c"?"#fff":st.kcolor);gh.textContent=k.text}else gh.style.display="none";
@@ -111,6 +120,8 @@ function ui(){
 function drawTL(){
  if(!S||!PLAN)return;const total=Math.max(PLAN.total,10),W=Math.max(total*pps+120,$("#tl").clientWidth);$("#tli").style.width=W+"px";
  const rl=$("#ruler");rl.innerHTML="";const step=pps>60?1:pps>30?2:pps>15?5:10;for(let t=0;t<=total;t+=step){const s=document.createElement("span");s.style.left=t*pps+"px";s.textContent=t+"s";rl.append(s)}
+ if(typeof EXS!=="undefined"&&(EXS.a!==""||EXS.b!=="")){const io=document.createElement("i");io.className="io";const a=+(EXS.a||0),b=EXS.b===""?PLAN.total:+EXS.b;io.style.left=a*pps+"px";io.style.width=Math.max(2,(b-a)*pps)+"px";io.title="Zakres eksportu (I/O)";rl.append(io)}
+ (S.markers||[]).forEach(m=>{const k=document.createElement("b");k.className="mk";k.style.left=m.t*pps+"px";k.style.background=m.c||"#ffd600";k.title=m.label||"";rl.append(k)});
  const blk=(cls,t0,t1,txt,attrs="")=>`<div class="bl ${cls}" ${attrs} style="left:${t0*pps}px;width:${Math.max(8,(t1-t0)*pps)}px">${txt}</div>`;
  let html="";PLAN.clips.forEach(c=>{const cl=S.seq[c.idx],sel=SEL&&SEL.t==="clip"&&SEL.id===cl.id,nm=c.kind==="gfx"?(INFO.templates.find(t=>t.id===cl.tpl)?.name||"Plansza"):(S.media[cl.media]?.name||"?");
   html+=blk((c.kind==="gfx"?"g":"v")+(sel?" sel":""),c.t0,c.t1,esc(nm)+(c.sp!==1?` ×${c.sp}`:""),`data-clip="${cl.id}"`+(sel&&c.kind==="video"?"":""))+(sel&&c.kind==="video"?`<div class="hd l" style="position:absolute;left:${c.t0*pps}px;top:5px;height:30px;width:6px;background:var(--acc);cursor:ew-resize" data-trim="0" data-clip="${cl.id}"></div><div style="position:absolute;left:${c.t1*pps-6}px;top:5px;height:30px;width:6px;background:var(--acc);cursor:ew-resize" data-trim="1" data-clip="${cl.id}"></div>`:"");
