@@ -3,7 +3,7 @@ Uruchom:  python tests/smoke.py      (uzywa tymczasowego katalogu domowego, nie 
 import os, sys, json, tempfile, shutil, subprocess, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT)
 TMP = tempfile.mkdtemp(prefix="fe_smoke_"); os.environ["USERPROFILE"] = os.environ["HOME"] = TMP
-import numpy as np
+import numpy as np, cv2
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 import app as A, fe_tpl, fe_core, fe_render as R
 
@@ -24,7 +24,7 @@ def tool(name, **args):
 # --- ochrona serwera
 check(c.get("/api/info", headers={"Host": "evil.example:8765"}).status_code == 403, "obcy Host odrzucony")
 check(c.post("/api/project", json={}, headers={**H, "Origin": "http://evil.example"}).status_code == 403, "obcy Origin odrzucony")
-info = c.get("/api/info", headers=H).get_json(); check(info["version"] == "3.0" and info["mcp_url"].endswith("/mcp"), "info + adres MCP")
+info = c.get("/api/info", headers=H).get_json(); check(info["version"] == A.VERSION and info["mcp_url"].endswith("/mcp"), "info + adres MCP")
 
 # --- projekt i wersjonowanie
 P = c.post("/api/project", json=dict(name="Smoke"), headers=H).get_json(); pid = P["id"]
@@ -83,6 +83,47 @@ if shutil.which("ffmpeg"):
     for pr, ext in (("prores", ".mov"), ("mp3", ".mp3"), ("custom", ".mp4")):
         P2 = A.jload(pid); P2.setdefault("export", {})["custom"] = dict(w=480, h=854, fps=25, crf=24, codec="h265")
         o2 = os.path.join(TMP, "out_"+pr+ext); R.render(P2, A.pdir(pid), o2, pr, rng=[0, 1.5]); check(os.path.getsize(o2) > 1000, f"eksport {pr}")
+    # --- 3.1: klatki kluczowe wszystkiego, J/L, obwiednie glosnosci, seek, render rownolegly, twarz
+    import fe_face, numpy as np
+    tool("set_keyframes", target="clip", clip=1, param="tf.s", points=[[0, 1], [1, 1.3]])
+    tool("set_keyframes", target="clip", clip=1, param="grade.b", points=[[0, -.2], [1, .2]])
+    tool("set_keyframes", target="clip", clip=2, param="vol", points=[[0, 0], [.5, 1]])
+    tool("update_clip", clip=2, audio_lead=.3); tool("update_clip", clip=1, audio_tail=.2)
+    Pk = A.jload(pid); check(Pk["seq"][1]["anim"]["tf.s"][1] == [1.0, 1.3] and Pk["seq"][2]["lead"] == .3, "set_keyframes + ciecia J/L zapisane")
+    Rr = R.Renderer(Pk, A.pdir(pid), 270, 480, 24, seq=False); f1, f2 = Rr.frame(2), Rr.frame(20); check(f1.shape == (480, 270, 3) and np.abs(f1.astype(int)-f2).mean() > 1, "klatki kluczowe klipu zmieniają obraz")
+    seqR = R.Renderer(Pk, A.pdir(pid), 270, 480, 24); seqR.seek(30); fa = seqR.frame(30); fb = R.Renderer(Pk, A.pdir(pid), 270, 480, 24, seq=False).frame(30)
+    check(np.abs(fa.astype(int)-fb).mean() < 12, "seek = ta sama klatka co dostęp losowy")
+    long = os.path.join(TMP, "long.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=360x640:rate=30", "-f", "lavfi", "-i", "sine=frequency=330", "-t", "11", "-pix_fmt", "yuv420p", "-shortest", long], check=True)
+    j, _ = tool("import_media", path=long); tool("get_job", job_id=j["job_id"], wait_seconds=55)
+    Pl = A.jload(pid); Pl["seq"] = [c for c in Pl["seq"] if c.get("media") == j["media_id"]] or Pl["seq"]; Pl["over"] = []; Pl.setdefault("export", {})["accel"] = "cpu"
+    pw = lambda n: R.plan_workers(Pl, n, False, A.pdir(pid)); check(pw(449) == 1 and pw(450) == (2 if (os.cpu_count() or 2) >= 4 else 1), "plan_workers (podział od 15 s)")
+    o3 = os.path.join(TMP, "par.mp4"); tl = R.build(Pl, 30); enc, _ = R.encoder_args("h264", 26, False, "cpu")
+    R.render_parallel(Pl, A.pdir(pid), 270, 480, 30, False, 0, tl["total"], o3, enc, 2, lambda *a: None, None)
+    pr = R.ffprobe(o3); check(abs(pr["dur"]-tl["total"]/30) < .3, f"render równoległy (2 procesy, {pr['dur']:.1f} s)")
+    out4 = os.path.join(TMP, "jl.mp4"); R.render(A.jload(pid), A.pdir(pid), out4, "reels720", rng=[0, 3]); check(R.ffprobe(out4)["audio"], "eksport z J/L i obwiednią głośności")
+    check(fe_face.smooth_path([None, .3, .3, None, .8, .8, .8, .8], 5)[0] is not None, "wygładzanie ścieżki twarzy")
+    check(not fe_face._detector().empty(), "detektor twarzy dostępny (OpenCV 4.x)")
+    try: fe_face.analyze(src, A.pdir(pid), mid, A.jload(pid)["media"][mid]); face = "znaleziono"
+    except RuntimeError as e: face = str(e)
+    check(face.startswith("Nie znaleziono twarzy") or face == "znaleziono", "analiza twarzy działa (testsrc: brak twarzy)")
+    json.dump(dict(fps=5, xs=[.2]*40, ys=[.5]*40), open(fe_face.fpath(A.pdir(pid), mid), "w"))
+    tool("update_clip", clip=1, reframe=dict(mode="face")); _, raw = tool("render_frame", time=.5); check(raw["content"][0]["type"] == "image", "reframe po twarzy")
+    # podglad na zywo: arkusz klatek grafiki z alfa
+    Pg = A.jload(pid); gov = next(o for o in Pg["over"] if o["kind"] == "graphic") if any(o["kind"] == "graphic" for o in Pg["over"]) else None
+    if gov is None: tool("add_graphic", template="popup", start=.2); Pg = A.jload(pid); gov = next(o for o in Pg["over"] if o["kind"] == "graphic")
+    data, meta = R.gfx_sheet(Pg, A.pdir(pid), gov["id"], None, 270); im = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    check(im is not None and im.shape[2] == 4 and meta["n"] >= 1 and im[..., 3].min() < 10 and im[..., 3].max() > 200, f"arkusz grafiki z alfą ({meta['n']} klatek)")
+    r = A.app.test_client().post("/api/sheet/"+pid, json=dict(project=Pg, ov=gov["id"], w=270), headers={"Host": "127.0.0.1"}); check(r.status_code == 200 and r.headers.get("X-n"), "/api/sheet")
+    # rytm: syntetyczny klik 120 BPM
+    beat = os.path.join(TMP, "beat.wav")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc='0.9*sin(2*PI*60*t)*exp(-30*mod(t,0.5))':s=44100:d=12", beat], check=True)
+    bres = R.beats(beat); check(abs(bres["bpm"]-120) < 4 and len(bres["beats"]) > 15, f"wykrywanie beatu ({bres['bpm']} BPM)")
+    jb, _ = tool("import_media", path=beat); tool("get_job", job_id=jb["job_id"], wait_seconds=55); tool("add_music", media_id=jb["media_id"])
+    br, _ = tool("beat_sync", snap=True, markers=True); check(br["bpm"] > 0 and any(m.get("label") == "beat" for m in A.jload(pid).get("markers", [])), "beat_sync (markery + cięcia)")
+    tool("set_keyframes", target="music", music_index=0, param="vol", points=[[0, 0], [2, .3]])
+    out5 = os.path.join(TMP, "mus.mp4"); R.render(A.jload(pid), A.pdir(pid), out5, "reels720", rng=[0, 2.5]); check(R.ffprobe(out5)["audio"], "obwiednia głośności muzyki w eksporcie")
+    print("   GPU:", R.hw_encoders() or "brak (CPU)")
 else: print("(brak ffmpeg - pomijam import i eksport)")
 
 print(f"\nWszystko OK ({ok} sprawdzeń).")

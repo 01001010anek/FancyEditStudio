@@ -1,6 +1,10 @@
-"""FancyEdit Studio 3.0 - serwer lokalny + okno aplikacji + serwer MCP dla Claude Code."""
+"""FancyEdit Studio 3.1 - serwer lokalny + okno aplikacji + serwer MCP dla Claude Code."""
 import os, sys, json, uuid, threading, queue, shutil, socket, traceback, webbrowser, time, io
 FROZEN = getattr(sys, "frozen", False)
+if len(sys.argv) > 2 and sys.argv[1] == "--render-chunk":   # proces roboczy renderu rownoleglego (bez serwera i okna)
+    if FROZEN: os.environ["PATH"] = os.path.dirname(sys.executable) + os.pathsep + os.path.join(os.path.dirname(sys.executable), "ffmpeg") + os.pathsep + os.environ.get("PATH", "")
+    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, "w")
+    import fe_worker; fe_worker.main(sys.argv[2]); sys.exit(0)
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 EXE_DIR = os.path.dirname(sys.executable) if FROZEN else HERE
 os.environ["PATH"] = EXE_DIR + os.pathsep + os.path.join(EXE_DIR, "ffmpeg") + os.pathsep + os.environ.get("PATH", "")
@@ -17,11 +21,11 @@ def crash(msg):
     sys.exit(1)
 try:
     from flask import Flask, request, jsonify, send_file, send_from_directory, abort, Response
-    import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl, fe_mcp, fe_claude
+    import fe_core, fe_models, fe_seg, fe_render as R, fe_tpl, fe_mcp, fe_claude, fe_face
 except Exception:
     import traceback; crash(traceback.format_exc())
 
-PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "3.0"
+PROJ = os.path.join(USER, "projects"); os.makedirs(PROJ, exist_ok=True); VERSION = "3.1"
 _V = os.path.join(os.path.expanduser("~"), "Videos")
 EXPORT = os.path.join(_V, "FancyEdit") if os.path.isdir(_V) else os.path.join(USER, "exports"); os.makedirs(EXPORT, exist_ok=True)
 import re
@@ -241,6 +245,68 @@ def start_transcribe(pid, mid, size=None, lang="pl", apply=False):
 def start_mask(pid, mid, engine="auto", q="good", pref="auto"):
     P = jload(pid); m = P["media"][mid]; d = pdir(pid)
     return submit("mask", "Wycinanie osoby: "+m.get("name", mid), lambda cb, cancel: fe_seg.compute_mask(os.path.join(d, m["file"]), d, mid, m, engine, q, pref, cb, cancel))
+def start_reframe(pid, canvas="9:16", mids=None):
+    """Auto-reframe jednym kliknieciem: szuka twarzy w klipach wideo, ustawia kadr sledzacy twarz i (opcjonalnie) nowy format."""
+    P = jload(pid); d = pdir(pid)
+    todo = [mid for mid in dict.fromkeys(c.get("media") for c in P.get("seq", [])) if mid and (P["media"].get(mid) or {}).get("kind") == "video" and (not mids or mid in mids)]
+    if not todo: raise ValueError("Na osi nie ma klipów wideo.")
+    def fn(cb, cancel):
+        fe_face._detector(); ok, miss = [], []   # brak detektora = blad zadania, a nie "bez twarzy"
+        for k, mid in enumerate(todo):
+            m = P["media"][mid]
+            try: fe_face.analyze(os.path.join(d, m["file"]), d, mid, m, lambda f, msg: cb((k+f)/len(todo), f"{m.get('name', mid)}: {msg}"), cancel); ok.append(mid)
+            except RuntimeError as e:
+                if str(e) == "anulowano": raise
+                miss.append(m.get("name", mid))
+        def ap(Q):
+            if canvas: Q["canvas"] = canvas
+            for c in Q.get("seq", []):
+                if c.get("media") in todo: c["reframe"] = {**(c.get("reframe") or {}), "mode": "face" if c["media"] in ok else "track"}
+        modify(pid, ap, "job")
+        return dict(note=("Bez twarzy (kadr wg maski/środka): "+", ".join(miss)) if miss else "", faces=len(ok))
+    return submit("face", "Auto-reframe po twarzy", fn)
+def do_beats(pid, k=0, snap=False, markers=False, origin="ui"):
+    """Beat muzyki nr k -> bpm, beats (czas osi); snap przesuwa ciecia na beat, markers dodaje markery co takt."""
+    P = jload(pid); mus = P.get("music") or []
+    if not 0 <= k < len(mus): raise ValueError("Najpierw dodaj muzykę.")
+    mu = mus[k]; m = P["media"].get(mu.get("media")); r = R.beats(os.path.join(pdir(pid), m["file"]))
+    t0, si = float(mu.get("t0", 0)), float(mu.get("src_in") or 0); bt = [b-si for b in r["beats"] if b >= si]; res = dict(bpm=r["bpm"], beats=[round(b+t0, 3) for b in bt][:2000])
+    if snap or markers:
+        def ap(Q):
+            if snap: res["changed"] = R.snap_cuts_to_beats(Q, bt, t0)
+            if markers:
+                tot = R.build(Q, 30)["total"]/30; Q["markers"] = [x for x in (Q.get("markers") or []) if x.get("label") != "beat"] + [dict(t=b, label="beat", c="#5ad1ff") for b in res["beats"][::4] if b <= tot]
+        modify(pid, ap, origin)
+    return res
+SHEETS = {}
+@app.post("/api/sheet/<pid>")
+def sheet(pid):
+    """Podglad na zywo: arkusz klatek jednej grafiki (nakladki albo planszy) jako WebP + metadane w naglowkach."""
+    import hashlib
+    a = request.get_json() or {}; P = a.get("project") or jload(pid); ovid, clip = a.get("ov"), a.get("clip"); w = int(a.get("w", 270))
+    item = next((o for o in P.get("over", []) if o.get("id") == ovid), None) if ovid else (P.get("seq") or [None]*999)[int(clip)] if clip is not None else None
+    if item is None: return jsonify(error="Brak elementu."), 404
+    key = hashlib.md5(json.dumps([item, P.get("canvas"), w, R.load_brand() if hasattr(R, "load_brand") else 0], sort_keys=True, default=str).encode()).hexdigest()
+    if key not in SHEETS:
+        try: SHEETS[key] = R.gfx_sheet(P, pdir(pid), ovid, clip, w)
+        except ValueError as e: return jsonify(error=str(e)), 404
+        while len(SHEETS) > 60: SHEETS.pop(next(iter(SHEETS)))
+    data, meta = SHEETS[key]; r = Response(data, mimetype="image/webp")
+    for k, v in meta.items(): r.headers["X-" + k] = str(v)
+    return r
+@app.post("/api/beats/<pid>")
+def beats_route(pid):
+    a = request.get_json() or {}
+    try: res = do_beats(pid, int(a.get("music", 0)), bool(a.get("snap")), bool(a.get("markers")), "job")
+    except ValueError as e: return jsonify(error=str(e)), 400
+    except Exception as e: return jsonify(error=f"Nie udało się wykryć beatu: {e}"), 500
+    if a.get("snap") or a.get("markers"): res["project"] = jload(pid)
+    return jsonify(res)
+@app.post("/api/reframe/<pid>")
+def reframe(pid):
+    a = request.get_json() or {}
+    try: return jsonify(job=start_reframe(pid, a.get("canvas", "9:16"), a.get("mids")))
+    except ValueError as e: return jsonify(error=str(e)), 400
 @app.post("/api/transcribe/<pid>/<mid>")
 def tr(pid, mid): a = request.get_json() or {}; return jsonify(job=start_transcribe(pid, mid, a.get("size"), a.get("lang", "pl")))
 @app.post("/api/mask/<pid>/<mid>")
@@ -344,7 +410,7 @@ def brand_font(): f = request.files["file"]; f.save(os.path.join(fe_core.FONTS, 
 
 # ------------------------------------------------------------------ Claude Code: serwer MCP (/mcp) i asystent w aplikacji
 from types import SimpleNamespace
-HOST = SimpleNamespace(VERSION=VERSION, USER=USER, EXPORT=EXPORT, JOBS=JOBS, ACTIVE=ACTIVE, LOCK=LOCK, jload=jload, jsave=jsave, pdir=pdir, new_project=new_project, safe=safe,
+HOST = SimpleNamespace(start_reframe=start_reframe, do_beats=do_beats, VERSION=VERSION, USER=USER, EXPORT=EXPORT, JOBS=JOBS, ACTIVE=ACTIVE, LOCK=LOCK, jload=jload, jsave=jsave, pdir=pdir, new_project=new_project, safe=safe,
     start_import=start_import, start_transcribe=start_transcribe, start_mask=start_mask, start_render=start_render, dict_pairs=dict_pairs, reveal=reveal_path,
     list_projects=lambda: p_list().get_json())
 fe_mcp.register(app, HOST)

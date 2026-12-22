@@ -1,4 +1,4 @@
-/* FancyEdit 3.0 - rdzen: stan, projekt, plan, odtwarzacz, timeline */
+/* FancyEdit 3.1 - rdzen: stan, projekt, plan, odtwarzacz, timeline */
 document.documentElement.dataset.theme=localStorage.getItem("fe_theme")||"dark";
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],v=$("#v");
 const J=(u,b,m)=>fetch(u,b!==undefined?{method:m||"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{}).then(r=>r.json());
@@ -64,11 +64,11 @@ const clipAt=t=>{let r=null;if(PLAN)for(const c of PLAN.clips)if(t>=c.t0&&t<c.t1
 const segAt=(c,t)=>c.segs.find(s=>t>=s.t0&&t<s.t1);
 function place(t){
  TL=clamp(t,0,PLAN?PLAN.total:0);const c=clipAt(TL),gp=$("#gfxph");curKey="";
- if(pvFresh()){const url=PV.url;if(v.dataset.u!==url){v.dataset.u=url;v.src=url}v.playbackRate=1;if(Math.abs(v.currentTime-TL)>.12||!playing)v.currentTime=TL;v.style.visibility="visible";gp.style.display="none";curKey="pv";wasFresh=true;if(playing)v.play();else v.pause();return}
+ if(pvFresh()){const url=PV.url;if(v.dataset.u!==url){v.dataset.u=url;v.src=url}v.playbackRate=1;if(Math.abs(v.currentTime-TL)>.12||!playing)v.currentTime=TL;v.style.visibility="visible";gp.style.display="none";curKey="pv";wasFresh=true;if(playing)v.play().catch(()=>{});else v.pause();return}
  if(c&&c.kind==="video"){const seg=segAt(c,TL),cl=S.seq[c.idx];
   if(seg&&(seg.kind==="vid"||seg.kind==="frz")){const url=mediaURL(cl.media);if(v.dataset.u!==url){v.dataset.u=url;v.src=url}
    const st=seg.s0+(seg.kind==="vid"?(TL-seg.t0)*c.sp:0);v.playbackRate=c.sp;if(Math.abs(v.currentTime-st)>.15||!playing)v.currentTime=st;
-   v.style.visibility="visible";gp.style.display="none";curKey=c.idx+":"+seg.t0;if(playing&&seg.kind==="vid")v.play();else v.pause();return}}
+   v.style.visibility="visible";gp.style.display="none";curKey=c.idx+":"+seg.t0;if(playing&&seg.kind==="vid")v.play().catch(()=>{});else v.pause();return}}
  v.pause();v.style.visibility="hidden";gp.style.display="grid";
  const cl=c&&S.seq[c.idx];gp.style.background="";gp.textContent=!c?"(pusto)":c.kind==="gfx"?"Plansza: "+(INFO.templates.find(t=>t.id===cl.tpl)?.name||"")+" — „Klatka z efektami” pokaże podgląd":"Obraz: "+(S.media[cl.media]?.name||"")
  if(c&&c.kind==="image"){gp.style.background=`center/cover url(${fileURL(S.media[cl.media].file)})`;gp.textContent=""}

@@ -11,7 +11,8 @@ PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 H = None   # pomocnicy z app.py (SimpleNamespace), ustawiani w register()
 TOOLS = {}
 INSTRUCTIONS = """FancyEdit Studio: lokalny edytor pionowych filmow (Reels/TikTok/Shorts). Steruj nim tymi narzedziami.
-Model projektu: seq = klipy na osi (wideo, obraz albo plansza 'gfx'), over = nakladki (grafiki z szablonow albo b-roll), music, napisy z transkrypcji (cap), slowa-klucze (key), look (tlo, osoba, kolory), audio.
+Model projektu: seq = klipy na osi V1 (wideo, obraz albo plansza 'gfx'), over = nakladki na sciezkach V2-V6 (pole track; wyzsza przykrywa nizsza; grafiki z szablonow albo b-roll), music, napisy z transkrypcji (cap), slowa-klucze (key), look (tlo, osoba, kolory), audio.
+Animacje: set_keyframes (transformacja, kolor i glosnosc klipu, polozenie/krycie b-rollu, glosnosc muzyki). Ciecia J/L: update_clip audio_lead / audio_tail. Pion z poziomego: auto_reframe. Rytm muzyki: beat_sync.
 Czasy podawaj w sekundach osi czasu (timeline). Transkrypt slow jest w czasie pliku zrodlowego; get_transcript podaje tez czas na osi (tl).
 Zasady: 1) zacznij od get_status i get_project; 2) zanim cos zmienisz w napisach, przeczytaj get_transcript; 3) po wiekszych zmianach sprawdz efekt render_frame;
 4) uzytkownik widzi zmiany na zywo w oknie i moze je cofnac Ctrl+Z; 5) dlugie operacje (transkrypcja, maska, eksport, import) zwracaja job_id - sprawdzaj get_job;
@@ -105,7 +106,7 @@ def summary(pid, P):
         e = dict(index=c["idx"], id=cl.get("id"), kind="gfx" if c["kind"] == "gfx" else m.get("kind"), t0=r3(c["t0"]), t1=r3(c["t1"]))
         if c["kind"] == "gfx": e.update(template=cl.get("tpl"), params=cl.get("p"))
         else: e.update(media=cl.get("media"), name=m.get("name"))
-        for k in ("trim", "speed", "vol", "mute", "punch", "reframe", "zoom", "freezes", "kb"):
+        for k in ("trim", "speed", "vol", "mute", "punch", "reframe", "zoom", "freezes", "kb", "lead", "tail", "anim"):
             if cl.get(k) not in (None, [], {}): e[k] = cl[k]
         if c["idx"] > 0: e["transition_in"] = cl.get("tr") or dict(type="cut")
         clips.append(e)
@@ -114,6 +115,8 @@ def summary(pid, P):
         e = dict(id=o["id"], kind=o["kind"], start=o["t0"], duration=o["dur"])
         if o["kind"] == "graphic": e.update(template=o.get("tpl"), params=o.get("p"), transform=o.get("tf"), opacity=o.get("op"))
         else: e.update(media=o.get("media"), layout=o.get("fit", "pip"))
+        for k in ("track", "anim", "kf"):
+            if o.get(k): e[k] = o[k]
         ovs.append(e)
     media = []
     for k, m in med.items():
@@ -342,10 +345,12 @@ AN = ["auto", "fade", "pop", "slide_up", "slide_left", "slide_right"]
 OVP = dict(start=N("Start na osi (s)"), duration=N("Czas trwania (s)"), params=O("Parametry szablonu (zobacz list_templates)"),
            transform=O("Przesuniecie/skala/obrot calej grafiki: x, y (ulamki ekranu, -0.6..0.6), s (skala), r (stopnie)"), opacity=N("0-1"),
            anim_in=S("Animacja wejscia", enum=AN), anim_out=S("Animacja wyjscia", enum=AN), anim_dur=N("Czas animacji (s)"),
-           keyframes=A("Klatki kluczowe ruchu: [{t (s od startu nakladki), x, y, s, r, op}]; pusta lista usuwa", dict(type="object")))
+           keyframes=A("Klatki kluczowe ruchu: [{t (s od startu nakladki), x, y, s, r, op}]; pusta lista usuwa", dict(type="object")),
+           track=I("Sciezka 2-6 (V2 domyslnie; wyzsza przykrywa nizsza)"))
 def _apply_ov(o, a):
     if a.get("start") is not None: o["t0"] = round(max(0, float(a["start"])), 2)
     if a.get("duration") is not None: o["dur"] = round(max(.3, float(a["duration"])), 2)
+    if a.get("track") is not None: o["track"] = max(2, min(6, int(a["track"])))
     if a.get("params"): o["p"] = {**(o.get("p") or {}), **_params(o["tpl"], a["params"])}
     if a.get("transform") is not None: o["tf"] = _merge(dict(o.get("tf") or {}), a["transform"], ["x", "y", "s", "r"], "transform")
     for k, f in (("opacity", "op"), ("anim_in", "ain"), ("anim_out", "aout"), ("anim_dur", "ad")):
@@ -369,9 +374,10 @@ def t_updo(a):
     with edit(a) as (pid, P):
         i, o = _ov(P, a["overlay_id"])
         if o["kind"] == "media":
-            _merge(o, a.get("params"), ["fit", "x", "y", "w", "h", "loop", "src_in", "media", "op"], "b-roll"); a = {k: v for k, v in a.items() if k != "params"}
+            _merge(o, a.get("params"), ["fit", "x", "y", "w", "h", "loop", "src_in", "media", "op", "track"], "b-roll"); a = {k: v for k, v in a.items() if k != "params"}
             for k, f in (("start", "t0"), ("duration", "dur")):
                 if a.get(k) is not None: o[f] = round(float(a[k]), 2)
+            if a.get("track") is not None: o["track"] = max(2, min(6, int(a["track"])))
         else: _apply_ov(o, a)
     return dict(ok=True, overlay=o)
 
@@ -381,13 +387,13 @@ def t_remo(a):
     return dict(ok=True)
 
 @tool("add_broll", "Dodaje b-roll (wideo/zdjecie z mediow) jako nakladke: okienko (pip) albo pelny ekran (cover).",
-      dict(media_id=S("ID medium"), start=N("Start (s)"), duration=N("Czas (s)"), layout=S("pip/cover", enum=["pip", "cover"]), x=N("Srodek X 0-1"), y=N("Srodek Y 0-1"), w=N("Szerokosc 0-1"), h=N("Wysokosc 0-1"), project_id=PID), ["media_id", "start"])
+      dict(media_id=S("ID medium"), start=N("Start (s)"), duration=N("Czas (s)"), layout=S("pip/cover", enum=["pip", "cover"]), x=N("Srodek X 0-1"), y=N("Srodek Y 0-1"), w=N("Szerokosc 0-1"), h=N("Wysokosc 0-1"), track=I("Sciezka 2-6"), project_id=PID), ["media_id", "start"])
 def t_broll(a):
     with edit(a) as (pid, P):
         m = P.get("media", {}).get(a["media_id"])
         if not m or m["kind"] == "audio": raise ToolError("Podaj id zaimportowanego wideo lub obrazu.")
         o = dict(id=uid(), kind="media", media=a["media_id"], t0=round(float(a["start"]), 2), dur=round(float(a.get("duration") or min(m.get("dur") or 3, 4) or 3), 2), fit=a.get("layout", "pip"),
-                 x=float(a.get("x", .72)), y=float(a.get("y", .28)), w=float(a.get("w", .44)), h=float(a.get("h", .3)), loop=True)
+                 x=float(a.get("x", .72)), y=float(a.get("y", .28)), w=float(a.get("w", .44)), h=float(a.get("h", .3)), loop=True, track=max(2, min(6, int(a.get("track") or 2))))
         P.setdefault("over", []).append(o)
     return dict(ok=True, overlay_id=o["id"])
 
@@ -407,13 +413,14 @@ def t_addc(a):
         seq = P.setdefault("seq", []); pos = a.get("position"); pos = len(seq) if pos is None else max(0, min(len(seq), int(pos))); seq.insert(pos, c)
     return dict(ok=True, index=pos, clip_id=c["id"])
 
-@tool("update_clip", "Zmienia klip: trim [od,do], speed (.25-4), volume (0-2), mute, transition {type,dur} (z poprzedniego), punch (zoom co drugi segment), reframe {mode: center/offset/track, x},\n"
+@tool("update_clip", "Zmienia klip: trim [od,do], speed (.25-4), volume (0-2), mute, transition {type,dur} (z poprzedniego), punch (zoom co drugi segment), reframe {mode: center/offset/face/track, x},\n"
       "zoom [{t (s od poczatku klipu), z}], freezes [{t (s pliku), dur}], kenburns (powolny zoom, liczba np. .1 albo false), duration (obraz/plansza), params (plansza),\n"
-      "grade (korekta tylko tego klipu: " + GRADE_DOC + "; null usuwa), transform {x, y, s, r, fh, fv} (null usuwa), fade_in / fade_out (s, z czerni / do czerni, takze dzwiek), stabilize (0-1).",
+      "grade (korekta tylko tego klipu: " + GRADE_DOC + "; null usuwa), transform {x, y, s, r, fh, fv} (null usuwa), fade_in / fade_out (s, z czerni / do czerni, takze dzwiek), stabilize (0-1),\n"
+      "audio_lead (s: ciecie J, dzwiek klipu zaczyna sie przed obrazem), audio_tail (s: ciecie L, dzwiek trwa pod nastepnym klipem).",
       dict(clip=CLIP, trim=A("[od, do]", dict(type="number")), speed=N("Predkosc"), volume=N("Glosnosc"), mute=B("Wycisz"), transition=O("{type, dur}"), punch=N("1-1.3"),
            reframe=O("{mode, x}"), zoom=A("Klatki kluczowe zoomu", dict(type="object")), freezes=A("Stop-klatki", dict(type="object")), kenburns=dict(description="Sila powolnego zoomu albo false", type=["number", "boolean"]),
            duration=N("Czas (s)"), params=O("Parametry planszy"), grade=dict(description="Korekta klipu albo null", type=["object", "null"]), transform=dict(description="{x,y,s,r,fh,fv} albo null", type=["object", "null"]),
-           fade_in=N("s"), fade_out=N("s"), stabilize=N("0-1"), project_id=PID), ["clip"])
+           fade_in=N("s"), fade_out=N("s"), stabilize=N("0-1"), audio_lead=N("s, ciecie J"), audio_tail=N("s, ciecie L"), project_id=PID), ["clip"])
 def t_updc(a):
     with edit(a) as (pid, P):
         i, c = _clip(P, a["clip"])
@@ -433,7 +440,7 @@ def t_updc(a):
         if "transform" in a:
             if a["transform"] is None: c.pop("tf", None)
             else: c["tf"] = _merge(dict(c.get("tf") or {}), a["transform"], ["x", "y", "s", "r", "fh", "fv"], "transform")
-        for k, f in (("fade_in", "fin"), ("fade_out", "fout"), ("stabilize", "stab")):
+        for k, f in (("fade_in", "fin"), ("fade_out", "fout"), ("stabilize", "stab"), ("audio_lead", "lead"), ("audio_tail", "tail")):
             if a.get(k) is not None: c[f] = max(0.0, float(a[k]))
         if a.get("params"):
             if c.get("kind") != "gfx": raise ToolError("params tylko dla planszy (gfx).")
@@ -464,6 +471,47 @@ def t_split(a):
         b = {**json.loads(json.dumps(cl)), "id": uid(), "trim": [round(ts, 3), tr[1]], "tr": dict(type="cut", dur=.4), "freezes": []}; cl["trim"] = [tr[0], round(ts, 3)]
         P["seq"].insert(c["idx"]+1, b)
     return dict(ok=True, new_clip_index=c["idx"]+1, source_time=round(ts, 3))
+
+ANIM_DOC = ("Klucze parametrow: dla klipu tf.x tf.y tf.s tf.r, grade.<pole> (np. grade.b, grade.temp), vol (glosnosc 0-2); dla b-rollu x y w h op; "
+            "dla muzyki (target='music') vol. Czas t w sekundach od poczatku klipu/nakladki/utworu.")
+@tool("set_keyframes", "Klatki kluczowe dowolnego parametru (animacja jak w Resolve). points=[[t, wartosc], ...]; pusta lista usuwa animacje parametru. " + ANIM_DOC,
+      dict(target=S("clip / overlay / music", enum=["clip", "overlay", "music"]), clip=CLIP, overlay_id=S("ID nakladki (target=overlay)"), music_index=N("Indeks muzyki (target=music)"), param=S("np. tf.s, grade.b, vol, op"),
+           points=A("[[t, v], ...]", dict(type="array")), project_id=PID), ["target", "param", "points"])
+def t_kf(a):
+    with edit(a) as (pid, P):
+        if a["target"] == "clip":
+            if a.get("clip") is None: raise ToolError("Podaj clip.")
+            obj = _clip(P, a["clip"])[1]; ok = a["param"] == "vol" or a["param"].startswith(("tf.", "grade."))
+        elif a["target"] == "overlay":
+            obj = _ov(P, a.get("overlay_id") or "")[1]; ok = obj["kind"] == "media" and a["param"] in ("x", "y", "w", "h", "op")
+            if obj["kind"] != "media": raise ToolError("Grafiki maja wlasne klatki kluczowe (update_overlay keyframes); tu tylko b-roll.")
+        else:
+            mus = P.get("music") or []; k = int(a.get("music_index") or 0)
+            if not 0 <= k < len(mus): raise ToolError("Projekt nie ma takiej muzyki (music_index od 0).")
+            obj = mus[k]; ok = a["param"] == "vol"
+        if not ok: raise ToolError("Nieobslugiwany parametr. " + ANIM_DOC)
+        try: pts = sorted([[round(float(t), 3), float(v)] for t, v in a["points"]])
+        except Exception: raise ToolError("points musi byc lista par [t, wartosc].")
+        an = obj.setdefault("anim", {})
+        if pts: an[a["param"]] = pts
+        else: an.pop(a["param"], None)
+        if not an: obj.pop("anim", None)
+    return dict(ok=True, param=a["param"], points=pts)
+
+@tool("auto_reframe", "Auto-reframe po twarzy: wykrywa twarz w klipach wideo, ustawia kadr sledzacy twarz i zmienia format (np. 16:9 -> 9:16). Zwraca job_id (sprawdz get_job).",
+      dict(canvas=S("Docelowy format", enum=["9:16", "1:1", "4:5", "16:9"]), project_id=PID), [])
+def t_reframe(a):
+    pid = _pid(a)
+    try: return dict(job_id=H.start_reframe(pid, a.get("canvas", "9:16")))
+    except ValueError as e: raise ToolError(str(e))
+
+@tool("beat_sync", "Wykrywa beat muzyki (indeks music). snap=true przesuwa ciecia klipow na najblizszy beat (max 0.3 s), markers=true dodaje markery co takt.",
+      dict(music_index=N("Indeks muzyki, domyslnie 0"), snap=B("Przesun ciecia"), markers=B("Dodaj markery"), project_id=PID), [])
+def t_beat(a):
+    pid = _pid(a)
+    try: d = H.do_beats(pid, int(a.get("music_index") or 0), bool(a.get("snap")), bool(a.get("markers")), "claude")
+    except ValueError as e: raise ToolError(str(e))
+    return dict(bpm=d["bpm"], beats_count=len(d["beats"]), first_beats=d["beats"][:16], cuts_moved=d.get("changed"))
 
 @tool("add_marker", "Dodaje marker na osi czasu (notatka dla uzytkownika, np. 'tu dodac b-roll').", dict(time=N("Czas na osi (s)"), label=S("Opis"), color=S("#hex"), project_id=PID), ["time"])
 def t_marker(a):

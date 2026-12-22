@@ -1,4 +1,4 @@
-"""FancyEdit 3.0 - rdzen graficzny: kolory, look (tlo/osoba/grade), slowa-klucze, napisy, przejscia."""
+"""FancyEdit 3.1 - rdzen graficzny: kolory, look (tlo/osoba/grade), slowa-klucze, napisy, przejscia."""
 import os, sys, re, math
 import numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -348,3 +348,31 @@ def clip_tf(img, tf, W, H, border=cv2.BORDER_CONSTANT):
     if abs(s-1) < .001 and abs(r) < .01 and abs(dx) < .5 and abs(dy) < .5: return np.ascontiguousarray(img)
     M = cv2.getRotationMatrix2D((W/2, H/2), -r, s); M[0, 2] += dx; M[1, 2] += dy
     return cv2.warpAffine(np.ascontiguousarray(img), M, (W, H), flags=cv2.INTER_LINEAR, borderMode=border)
+
+# ------------------------------------------------------------------ klatki kluczowe dla dowolnego parametru: obj["anim"]["tf.x"] = [[t, v], ...]
+def anim_at(pts, t, lin=False):
+    p = sorted(pts, key=lambda q: q[0])
+    if t <= p[0][0]: return float(p[0][1])
+    if t >= p[-1][0]: return float(p[-1][1])
+    for (a, va), (b, vb) in zip(p, p[1:]):
+        if t <= b:
+            q = (t-a)/max(1e-3, b-a)
+            if not lin: q = q*q*(3-2*q)
+            return float(va)+(float(vb)-float(va))*q
+    return float(p[-1][1])
+def animated(obj, prefix, base, t):
+    """Kopia base z wartosciami z klatek kluczowych obj['anim'] (klucze 'prefix.pole' albo 'pole' gdy prefix pusty)."""
+    an = (obj or {}).get("anim") or {}
+    if not an: return base
+    out = dict(base or {})
+    for k, pts in an.items():
+        if not pts: continue
+        if prefix and k.startswith(prefix+"."): out[k[len(prefix)+1:]] = anim_at(pts, t)
+        elif not prefix and "." not in k: out[k] = anim_at(pts, t)
+    return out
+def vol_expr(pts, shift=0.0):
+    """Obwiednia glosnosci jako wyrazenie ffmpeg (liniowo), t = czas segmentu + shift."""
+    p = sorted(pts, key=lambda q: q[0]); T = f"(t+{shift:.4f})"; e = f"({float(p[-1][1]):.4f})"
+    for (a, va), (b, vb) in reversed(list(zip(p, p[1:]))):
+        e = f"if(lt({T},{b:.4f}),({float(va):.4f})+(({float(vb):.4f})-({float(va):.4f}))*({T}-{a:.4f})/{max(1e-3, b-a):.4f},{e})"
+    return f"if(lt({T},{p[0][0]:.4f}),({float(p[0][1]):.4f}),{e})"

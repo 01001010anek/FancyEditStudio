@@ -1,6 +1,7 @@
 flask
 numpy
-opencv-python
+opencv-python<5
+opencv-python-headless<5
 pillow
 requests
 faster-whisper
