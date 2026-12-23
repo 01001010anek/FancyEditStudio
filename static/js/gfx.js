@@ -76,7 +76,7 @@ export function captionSprite(x, C, ch, t, W, H) {
   x.restore(); return box(mw * k + size * .5, h * k + size * .2);
 }
 /* Wielkie słowo-klucz (za osobą albo z przodu) */
-export function drawKey(x, C, k, t, W, H) { const p = E(t - k.t0, .32), o = clamp((k.t1 - t) / .2), s = C.keySize * Math.min(W, H) * 1.35, T = k.text.toUpperCase(); x.font = F(s, C.keyFont); const L = T.length > 9 && T.includes(" ") ? T.split(" ") : [T], w = Math.max(...L.map(l => x.measureText(l).width)), q = Math.min(1.6, W * .94 / w), S = s * q; alpha(x, o * clamp(p * 1.4), () => { x.translate(0, (1 - p) * S * .35); L.forEach((l, i) => put(x, l, 0, (i - (L.length - 1) / 2) * S * 1.02 + S * .36, { size: S, font: C.keyFont, color: C.keyColor, align: "center" })); }); return box(w * q, S * L.length); }
+export function drawKey(x, C, k, t, W, H) { const p = E(t - k.t0, .32), o = clamp((k.t1 - t) / .2), s = C.keySize * Math.min(W, H) * 1.35, T = k.text.toUpperCase(); x.font = F(s, C.keyFont); const L = T.length > 9 && T.includes(" ") ? T.split(" ") : [T], w = Math.max(...L.map(l => x.measureText(l).width)), q = Math.min(1.6, W * .94 / w), S = s * q; alpha(x, o * clamp(p * 1.4), () => { x.translate(0, (1 - p) * S * .35); x.shadowColor = "rgba(0,0,0,.42)"; x.shadowBlur = S * .16 * (x.getTransform().a || 1); L.forEach((l, i) => put(x, l, 0, (i - (L.length - 1) / 2) * S * 1.02 + S * .36, { size: S, font: C.keyFont, color: C.keyColor, align: "center" })); }); return box(w * q, S * L.length); }
 
 /* ---------------- szablony grafik ---------------- */
 const P = (k, label, type, d, o = {}) => ({ k, label, type, default: d, ...o }), T = {}; const ACC = "#f2542d", INK = "#0b0b0c", PAP = "#f6f3ec";

@@ -294,6 +294,8 @@ def uniq(p):
 def x_start():
     s = request.get_json(); ext = {"prores": ".mov", "prores4444": ".mov", "gif": ".gif", "mp3": ".mp3", "wav": ".wav"}.get(s["codec"], ".mp4"); eid = uuid.uuid4().hex[:10]
     for k in ("w", "h", "fps"): s[k] = int(s.get(k) or 0)
+    for k, e in list(EXP.items()):   # okno zamknięte albo przeładowane w trakcie eksportu zostawiało wiszący ffmpeg
+        if time.time()-e.last > 120: EXP.pop(k, None); e.close()
     EXP[eid] = M.Export({**s, "accel": settings()["accel"]}, uniq(os.path.join(export_dir(), safe(s.get("name"))+ext)), os.path.join(USER, f"_exp_{eid}")); return jsonify(id=eid)
 def exp(eid): return EXP.get(eid) or abort(404)
 @app.post("/api/export/<eid>/audio")

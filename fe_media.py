@@ -1,5 +1,5 @@
 """Media: ffprobe, przygotowanie plików do montażu, dźwięk PCM, miniatury, cisza, rytm, kodery."""
-import os, json, math, subprocess, threading, hashlib
+import os, json, math, subprocess, threading, hashlib, time
 import numpy as np
 
 NOWIN = 0x08000000 if os.name == "nt" else 0
@@ -172,7 +172,7 @@ def enc_args(codec, crf, hw=None):
 class Export:
     """Kodowanie eksportu: okno renderuje klatki (I420 albo RGBA) i miks PCM, tu trafiają do ffmpeg."""
     def __init__(self, spec, out, tmp):
-        self.s, self.out, self.tmp = spec, out, tmp; self.pcm = tmp+".pcm"; self.log = open(tmp+".log", "wb"); self.p = None; self.n = 0; self.lock = threading.Lock(); open(self.pcm, "wb").close()
+        self.s, self.out, self.tmp = spec, out, tmp; self.pcm = tmp+".pcm"; self.log = open(tmp+".log", "wb"); self.p = None; self.n = 0; self.last = time.time(); self.lock = threading.Lock(); open(self.pcm, "wb").close()
         self.part = os.path.join(os.path.dirname(out), "."+os.path.basename(out)+".part"+os.path.splitext(out)[1])
     def audio(self, b):
         with open(self.pcm, "ab") as f: f.write(b)
@@ -191,7 +191,7 @@ class Export:
                 self.p = subprocess.Popen(self._cmd(hw), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.log, creationflags=NOWIN)
             try: self.p.stdin.write(b)
             except OSError: raise RuntimeError("ffmpeg przerwał kodowanie: "+self.tail())
-            self.n += 1
+            self.n += 1; self.last = time.time()
     def tail(self):
         try: self.p and self.p.wait(5); self.log.flush(); return open(self.tmp+".log", "rb").read()[-500:].decode("utf-8", "ignore").strip()
         except Exception: return ""
