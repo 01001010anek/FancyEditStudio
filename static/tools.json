@@ -1,0 +1,626 @@
+{
+ "instructions": "FancyEdit Studio: edytor wideo otwarty na komputerze użytkownika. Narzędzia działają na filmie, który jest teraz otwarty w oknie, i od razu widać zmianę; każdą cofa Ctrl+Z. Zacznij od get_project. Główna ścieżka (v1) nie ma dziur: klipy same się dosuwają, a nakładki jadą ze swoim klipem. Cięcie mowy rób po słowach (get_transcript, cut_words, keep_words); po cięciu indeksy się zmieniają. Współrzędne x, y to ułamki kadru liczone od środka. Po większej zmianie obejrzyj render_frame.",
+ "tools": [
+  {
+   "name": "get_project",
+   "description": "Stan otwartego filmu: ścieżki, klipy, pliki, napisy. Zacznij od tego.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "get_transcript",
+   "description": "Tekst mówiony tak, jak brzmi w obecnym montażu, z indeksami słów.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "render_frame",
+   "description": "Obraz klatki filmu w chwili t (sekundy). Tak samo wygląda eksport.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "t": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "t"
+    ]
+   }
+  },
+  {
+   "name": "transcribe",
+   "description": "Przepisuje mowę nagrań z osi, które nie mają jeszcze tekstu. Może potrwać minuty.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "cut_words",
+   "description": "Wycina z filmu wskazane słowa razem z obrazem.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ranges": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      "description": "Zakresy indeksów słów z get_transcript, np. [[0,4],[12,12]]"
+     }
+    },
+    "required": [
+     "ranges"
+    ]
+   }
+  },
+  {
+   "name": "keep_words",
+   "description": "Zostawia w filmie tylko wskazane słowa, resztę mowy wycina (skrót z długiego nagrania).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ranges": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      "description": "Zakresy indeksów słów z get_transcript, np. [[0,4],[12,12]]"
+     }
+    },
+    "required": [
+     "ranges"
+    ]
+   }
+  },
+  {
+   "name": "fix_word",
+   "description": "Poprawia pisownię słowa w napisach (dźwięk się nie zmienia).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "index": {
+      "type": "integer"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "index",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "big_words",
+   "description": "Oznacza słowa jako wielkie napisy na ekranie (on=false zdejmuje).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ranges": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      "description": "Zakresy indeksów słów z get_transcript, np. [[0,4],[12,12]]"
+     },
+     "on": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "ranges"
+    ]
+   }
+  },
+  {
+   "name": "auto_edit",
+   "description": "Kilka porządków naraz, jeden krok cofania. Domyślnie tylko pauzy.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "silence": {
+      "type": "boolean"
+     },
+     "fillers": {
+      "type": "boolean",
+      "description": "yyy, eee"
+     },
+     "repeats": {
+      "type": "boolean",
+      "description": "zdania powiedziane dwa razy"
+     },
+     "captions": {
+      "type": "boolean"
+     },
+     "zoom": {
+      "type": "boolean",
+      "description": "zbliżenie co drugi klip"
+     },
+     "follow": {
+      "type": "boolean",
+      "description": "kadr za twarzą"
+     },
+     "denoise": {
+      "type": "boolean"
+     },
+     "sensitivity": {
+      "type": "number",
+      "description": "0-1, wyżej = tnie więcej pauz"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "split",
+   "description": "Przecina klip w chwili t osi.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     },
+     "t": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id",
+     "t"
+    ]
+   }
+  },
+  {
+   "name": "trim_clip",
+   "description": "Skraca klip: start_trim = ile sekund uciąć z początku, duration = nowa długość.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     },
+     "start_trim": {
+      "type": "number"
+     },
+     "duration": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "move_clip",
+   "description": "Przenosi klip. index = miejsce na głównej ścieżce, albo t (sekundy) dla nakładek i dźwięku; overlay=true kładzie klip główny nad filmem.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     },
+     "index": {
+      "type": "integer"
+     },
+     "t": {
+      "type": "number"
+     },
+     "overlay": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "delete_clips",
+   "description": "Usuwa klipy.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "ids"
+    ]
+   }
+  },
+  {
+   "name": "update_clip",
+   "description": "Zmienia wygląd albo dźwięk klipu.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     },
+     "set": {
+      "type": "object",
+      "description": "Pola do zmiany: x,y (przesunięcie od środka w ułamkach kadru, -0.5..0.5), s (skala, 1 = 100%), r (stopnie), op (0-1), vol (0-2), fi/fo (wejście/wyjście dźwięku w s), fit (cover|contain), radius, border, shadow, flip, mute, kb (powolny najazd), blend, behind (true = warstwa za osobą z filmu), cutout (none|blur|color|#rrggbb|off: wycięcie osoby z tła), look (Czysty, Ciepły, Zimny, Kino, Wyblakły, Czarno-biały, Analog, Mocny), grade ({exp,con,sat,temp,tint,hi,sh,blk,hue,vig,grain,sharp,fade,split,vib}, każde -1..1), effects (lista: zoomblur, blur, rgb, glitch, vhs, film, leak, crt, halftone, duo, pixel, mirror, lines, shake), enter/exit (fade, pop, up, down, left, right, zoom, spin, blur, none), dn (light|strong: odszumianie), eq (clear, warm, deep, high, phone). Tekst: text, font, size (0.1 = 10% krótszego boku), color, align, box (none|solid|card), boxColor, stroke, strokeW, upper, anim (none, fade, rise, pop, type, letters, blur, mark). Grafika: params."
+     }
+    },
+    "required": [
+     "id",
+     "set"
+    ]
+   }
+  },
+  {
+   "name": "set_speed",
+   "description": "Tempo klipu 0.25-8, głos zachowuje wysokość.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     },
+     "speed": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id",
+     "speed"
+    ]
+   }
+  },
+  {
+   "name": "keyframes",
+   "description": "Animacja w czasie: prop (x,y,s,r,op,vol) i punkty [[sekundy od początku klipu, wartość],...]. Pusta lista usuwa.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     },
+     "prop": {
+      "type": "string"
+     },
+     "points": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "items": {
+        "type": "number"
+       }
+      }
+     }
+    },
+    "required": [
+     "id",
+     "prop"
+    ]
+   }
+  },
+  {
+   "name": "set_transition",
+   "description": "Przejście na początku klipu (id albo \"all\" dla wszystkich cięć głównej ścieżki). type: cut, dissolve, black, white, flash, pushL, pushU, coverL, coverU, whipL, whipU, zoom, spin, wipe, circle, blocks, glitch, luma.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     },
+     "duration": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id",
+     "type"
+    ]
+   }
+  },
+  {
+   "name": "add_text",
+   "description": "Dodaje tekst nad filmem.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "t": {
+      "type": "number",
+      "description": "Początek w sekundach; bez tego: miejsce głowicy"
+     },
+     "duration": {
+      "type": "number"
+     },
+     "set": {
+      "type": "object",
+      "description": "Pola do zmiany: x,y (przesunięcie od środka w ułamkach kadru, -0.5..0.5), s (skala, 1 = 100%), r (stopnie), op (0-1), vol (0-2), fi/fo (wejście/wyjście dźwięku w s), fit (cover|contain), radius, border, shadow, flip, mute, kb (powolny najazd), blend, behind (true = warstwa za osobą z filmu), cutout (none|blur|color|#rrggbb|off: wycięcie osoby z tła), look (Czysty, Ciepły, Zimny, Kino, Wyblakły, Czarno-biały, Analog, Mocny), grade ({exp,con,sat,temp,tint,hi,sh,blk,hue,vig,grain,sharp,fade,split,vib}, każde -1..1), effects (lista: zoomblur, blur, rgb, glitch, vhs, film, leak, crt, halftone, duo, pixel, mirror, lines, shake), enter/exit (fade, pop, up, down, left, right, zoom, spin, blur, none), dn (light|strong: odszumianie), eq (clear, warm, deep, high, phone). Tekst: text, font, size (0.1 = 10% krótszego boku), color, align, box (none|solid|card), boxColor, stroke, strokeW, upper, anim (none, fade, rise, pop, type, letters, blur, mark). Grafika: params."
+     }
+    },
+    "required": [
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "list_graphics",
+   "description": "Szablony animowanych grafik i ich pola.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "add_graphic",
+   "description": "Dodaje animowaną grafikę z szablonu.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "template": {
+      "type": "string"
+     },
+     "params": {
+      "type": "object"
+     },
+     "t": {
+      "type": "number"
+     },
+     "duration": {
+      "type": "number"
+     },
+     "set": {
+      "type": "object",
+      "description": "Pola do zmiany: x,y (przesunięcie od środka w ułamkach kadru, -0.5..0.5), s (skala, 1 = 100%), r (stopnie), op (0-1), vol (0-2), fi/fo (wejście/wyjście dźwięku w s), fit (cover|contain), radius, border, shadow, flip, mute, kb (powolny najazd), blend, behind (true = warstwa za osobą z filmu), cutout (none|blur|color|#rrggbb|off: wycięcie osoby z tła), look (Czysty, Ciepły, Zimny, Kino, Wyblakły, Czarno-biały, Analog, Mocny), grade ({exp,con,sat,temp,tint,hi,sh,blk,hue,vig,grain,sharp,fade,split,vib}, każde -1..1), effects (lista: zoomblur, blur, rgb, glitch, vhs, film, leak, crt, halftone, duo, pixel, mirror, lines, shake), enter/exit (fade, pop, up, down, left, right, zoom, spin, blur, none), dn (light|strong: odszumianie), eq (clear, warm, deep, high, phone). Tekst: text, font, size (0.1 = 10% krótszego boku), color, align, box (none|solid|card), boxColor, stroke, strokeW, upper, anim (none, fade, rise, pop, type, letters, blur, mark). Grafika: params."
+     }
+    },
+    "required": [
+     "template"
+    ]
+   }
+  },
+  {
+   "name": "import_media",
+   "description": "Dodaje plik z dysku użytkownika. place: main (na koniec filmu, domyślnie), overlay, library.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "place": {
+      "type": "string"
+     },
+     "t": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "add_media",
+   "description": "Kładzie na osi plik z projektu albo wbudowany dźwięk (sfx-whoosh, sfx-pop, sfx-hit, sfx-ding, sfx-bed-warsztat, sfx-bed-montaz...).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "media": {
+      "type": "string"
+     },
+     "t": {
+      "type": "number"
+     },
+     "index": {
+      "type": "integer"
+     },
+     "overlay": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "media"
+    ]
+   }
+  },
+  {
+   "name": "set_captions",
+   "description": "Napisy z mowy. preset: karaoke, tile, punch, reveal, plate, serif, mono, loud. y = wysokość 0-1, words = słów naraz, hl = kolor mówionego słowa, keySize/keyY = wielkie słowa.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "on": {
+      "type": "boolean"
+     },
+     "preset": {
+      "type": "string"
+     },
+     "y": {
+      "type": "number"
+     },
+     "size": {
+      "type": "number"
+     },
+     "words": {
+      "type": "integer"
+     },
+     "color": {
+      "type": "string"
+     },
+     "hl": {
+      "type": "string"
+     },
+     "stroke": {
+      "type": "string"
+     },
+     "boxColor": {
+      "type": "string"
+     },
+     "upper": {
+      "type": "boolean"
+     },
+     "keyY": {
+      "type": "number"
+     },
+     "keySize": {
+      "type": "number"
+     },
+     "keyColor": {
+      "type": "string"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "set_format",
+   "description": "Format filmu: 9:16, 4:5, 1:1, 16:9.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "canvas": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "canvas"
+    ]
+   }
+  },
+  {
+   "name": "set_audio",
+   "description": "Miks: duck (ściszanie muzyki pod głosem), duck_to (0-1), volume (0-2), normalize.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "duck": {
+      "type": "boolean"
+     },
+     "duck_to": {
+      "type": "number"
+     },
+     "volume": {
+      "type": "number"
+     },
+     "normalize": {
+      "type": "boolean"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "follow_face",
+   "description": "Kadr idzie za twarzą, w jednym klipie (id) albo we wszystkich.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "on": {
+      "type": "boolean"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "beat_sync",
+   "description": "Dosuwa cięcia głównej ścieżki do rytmu muzyki (najwyżej 0,3 s) i zwraca uderzenia.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "audio_levels",
+   "description": "Głośność klipu w czasie (0-1), do szukania ciszy i mocnych miejsc.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id klipu z get_project"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "undo",
+   "description": "Cofa ostatnią zmianę.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "export",
+   "description": "Eksport filmu. Tylko na wyraźną prośbę. codec: h264, h265, prores, prores4444, gif, mp3, wav. resolution: 720, 1080, 1440, 2160.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "codec": {
+      "type": "string"
+     },
+     "resolution": {
+      "type": "integer"
+     },
+     "formats": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": []
+   }
+  }
+ ]
+}
