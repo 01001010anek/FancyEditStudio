@@ -10,11 +10,12 @@ export async function paint() {
   try { do { want = false; const P = S.P, t = S.t; await engine.prepare(P, t); if (S.play || hold || !S.P) break; res(false); engine.render(S.P, S.t); giz(); err(); } while (want); } catch (e) { console.error(e); } finally { busy = false; } if (want) paint();
 }
 export const settled = async () => { for (let i = 0; i < 400 && (busy || want); i++) await new Promise(r => setTimeout(r, 10)); };
-let last = 0, slow = 0;
+let last = 0, slow = 0, fence = null;
+function gpuBusy() { const g = engine.gl.gl; if (!fence) return false; if (g.getSyncParameter(fence, g.SYNC_STATUS) !== g.SIGNALED && performance.now() - last < 2000) return true; g.deleteSync(fence); fence = null; return false; } // bez tego wolna karta zbiera kolejkę klatek i przyciski przestają reagować
 function loop(ts) {
   raf = 0; if (!S.play || hold) return; raf = requestAnimationFrame(loop); if (player.t0 == null || !player.on || !player.run || player.c0 == null) return; const t = player.time(), T = total(); if (t >= T - .001) { stop(); S.t = 0; seek(Math.max(0, T - 1 / S.P.fps)); return; }
-  S.t = t; const dt = ts - last; last = ts; if (dt > 45) slow++; else slow = Math.max(0, slow - .4); if (slow > 14 && level < 3) { level++; slow = 0; }
-  try { engine.tick(S.P, t); res(true); engine.render(S.P, t); } catch (e) { console.error(e); } emit("time");
+  if (gpuBusy()) return; S.t = t; const dt = ts - last; last = ts; if (dt > 45) slow += dt > 120 ? 4 : 1; else slow = Math.max(0, slow - .4); if (slow > 14 && level < 3) { level++; slow = 0; }
+  try { engine.tick(S.P, t); res(true); engine.render(S.P, t); const g = engine.gl.gl; fence = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0); g.flush(); } catch (e) { console.error(e); } emit("time");
 }
 function err() { const ids = engine.clipsAt(S.P, S.t).map(c => c.media).filter(m => engine.errors.has(m)); bar.hidden = !ids.length; if (ids.length) { const m = ids[0]; bar.replaceChildren(icon("circle-alert"), h("span", (S.P.media[m]?.name || "Plik") + ": " + engine.errors.get(m)), btn("Przygotuj ponownie", () => { engine.errors.delete(m); A.reprepare(m).then(paint).catch(fail); })); } }
 
@@ -55,5 +56,5 @@ export function mount(root) {
   ov.addEventListener("pointerdown", down); ov.addEventListener("pointermove", move); ov.addEventListener("pointerup", up); ov.addEventListener("pointercancel", up); ov.addEventListener("dblclick", e => { const c = one(); if (c && (c.kind === "text" || c.kind === "gfx")) emit("edittext", c.id); }); wrap.addEventListener("pointerdown", e => { if (e.target === wrap || e.target.classList.contains("st-c")) { select([]); } });
   cv.addEventListener("webglcontextlost", e => { e.preventDefault(); dead = true; bar.hidden = false; bar.replaceChildren(icon("circle-alert"), h("span", "Karta graficzna zresetowała obraz."), btn("Wczytaj okno ponownie", () => location.reload())); });
   new ResizeObserver(() => { size(); paint(); }).observe(wrap); let mt = 0; const time = () => { tc.textContent = fmtTC(S.t, S.P?.fps); tt.textContent = fmtTC(total(), S.P?.fps); const l = S.play ? player.level() : 0; mt = Math.max(l, mt * .86); meter.style.transform = `scaleX(${Math.min(1, mt).toFixed(3)})`; };
-  on("time", () => { time(); if (!S.play) paint(); }); on("live", () => { time(); paint(); }); on("change", () => { size(); time(); paint(); }); on("sel panel", () => requestAnimationFrame(giz)); on("play", () => { playB.replaceChildren(icon(S.play ? "pause" : "play", 20)); playB.title = S.play ? "Pauza  Spacja" : "Odtwórz  Spacja"; if (S.play) { last = performance.now(); slow = 0; giz(); player.c0 = null; if (!raf) raf = requestAnimationFrame(loop); } else { mt = 0; paint(); } }); on("open", () => { if (S.P) { size(); level = 0; } });
+  on("time", () => { time(); if (!S.play) paint(); }); on("live", () => { time(); paint(); }); on("change", () => { size(); time(); paint(); }); on("sel panel", () => requestAnimationFrame(giz)); on("play", () => { playB.replaceChildren(icon(S.play ? "pause" : "play", 20)); playB.title = S.play ? "Pauza  Spacja" : "Odtwórz  Spacja"; playB.setAttribute("aria-label", S.play ? "Pauza" : "Odtwórz"); if (S.play) { last = performance.now(); slow = 0; giz(); player.c0 = null; if (!raf) raf = requestAnimationFrame(loop); } else { mt = 0; paint(); } }); on("open", () => { if (S.P) { size(); level = 0; } });
 }
