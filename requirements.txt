@@ -1,10 +1,5 @@
 flask
 numpy
-opencv-python<5
-opencv-python-headless<5
-pillow
 requests
 faster-whisper
-rembg
-onnxruntime
 pywebview

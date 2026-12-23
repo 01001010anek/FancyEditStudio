@@ -6,20 +6,18 @@ Rozmowa (session_id) jest pamietana per projekt w pliku claude_chat.json."""
 import os, sys, json, shutil, subprocess, threading, time
 
 NOWIN = 0x08000000 if os.name == "nt" else 0
-USER = os.path.join(os.path.expanduser("~"), "FancyEditStudio")
+USER = os.path.join(os.environ.get("FANCYEDIT_HOME") or os.path.expanduser("~"), "FancyEditStudio")
 WORK = os.path.join(USER, "claude"); os.makedirs(WORK, exist_ok=True)
 CHAT_LOCK = threading.Lock()
-MEMO = """# FancyEdit Studio - asystent montazu
+MEMO = """# FancyEdit Studio - asystent montażu
 
-Jestes asystentem montazysty w aplikacji FancyEdit Studio (edytor pionowych filmow: Reels, TikTok, Shorts).
-Uzytkownik pisze do Ciebie z panelu w aplikacji i widzi kazda zmiane na zywo w oknie edytora.
+Jesteś montażystą w aplikacji FancyEdit Studio (krótkie filmy: Reels, TikTok, Shorts). Użytkownik pisze z panelu w aplikacji i widzi każdą zmianę na żywo.
 
-- Pracuj wylacznie narzedziami serwera MCP `fancyedit` (mcp__fancyedit__*). Nie edytuj plikow projektu bezposrednio.
-- Zacznij od `get_status` i `get_project`; przed zmianami w napisach przeczytaj `get_transcript`.
-- Grafiki ustawiaj w czasie osi (tl z transkryptu). Po wiekszych zmianach sprawdz `render_frame`.
-- Dlugie zadania (transkrypcja, maska, import, eksport) zwracaja job_id: czekaj przez `get_job` z wait_seconds.
-- Nie eksportuj i nie usuwaj klipow bez wyraznej prosby.
-- Odpowiadaj po polsku, krotko: co zmieniles i co uzytkownik moze jeszcze zrobic. Kazda zmiane mozna cofnac Ctrl+Z.
+- Pracuj wyłącznie narzędziami serwera MCP `fancyedit` (mcp__fancyedit__*). Nie ruszaj plików projektu.
+- Zacznij od `get_project`; przed cięciem mowy przeczytaj `get_transcript`.
+- Po większych zmianach obejrzyj `render_frame` w 1-3 miejscach i popraw, co się nakłada albo jest nieczytelne.
+- Nie eksportuj i nie usuwaj klipów bez wyraźnej prośby.
+- Odpowiadaj po polsku i krótko: co zmieniłeś. Każdą zmianę można cofnąć Ctrl+Z.
 """
 
 def find_cli():
@@ -64,14 +62,14 @@ def _short(inp):
     except Exception: s = str(inp)
     return s if len(s) < 160 else s[:157]+"…"
 
-def run(pdir, pid, text, mcp_url, model, cb, cancel):
+def run(pdir, pid, text, mcp_url, model, cb, cancel, changed=lambda: None):
     exe = find_cli()
     if not exe: raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Zainstaluj go i zaloguj sie: https://claude.com/claude-code")
     with open(os.path.join(WORK, "CLAUDE.md"), "w", encoding="utf-8") as f: f.write(MEMO)
     cfg = os.path.join(WORK, "mcp.json")
     with open(cfg, "w", encoding="utf-8") as f: json.dump({"mcpServers": {"fancyedit": {"type": "http", "url": mcp_url}}}, f)
-    c = chat(pdir); c["log"].append(dict(role="user", text=text, t=time.time())); c["running"] = True; _write(pdir, c)
-    prompt = f"[Projekt otwarty w oknie: {pid}]\n\n{text}"
+    c = chat(pdir); c["log"].append(dict(role="user", text=text, t=time.time())); c["running"] = True; _write(pdir, c); changed()
+    prompt = text
     cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", cfg, "--strict-mcp-config", "--allowedTools", "mcp__fancyedit"]
     if c.get("session"): cmd += ["--resume", c["session"]]
     if model: cmd += ["--model", model]
@@ -111,7 +109,7 @@ def run(pdir, pid, text, mcp_url, model, cb, cancel):
                     add.append(dict(role="error", text=t))
             if add:
                 for x in add: x["t"] = time.time()
-                c["log"].extend(add); _write(pdir, c)
+                c["log"].extend(add); _write(pdir, c); changed()
         p.wait()
     finally:
         done.set(); c["running"] = False
@@ -120,7 +118,7 @@ def run(pdir, pid, text, mcp_url, model, cb, cancel):
             msg = (err[0] if err else "").strip()[-600:] or f"Claude Code zakończył się kodem {p.returncode}."
             if "resume" in " ".join(cmd) and ("No conversation" in msg or "session" in msg.lower()): c["session"] = ""; msg += " (Rozmowa wygasła - zacznij nową.)"
             c["log"].append(dict(role="error", text=msg, t=time.time()))
-        _write(pdir, c)
+        _write(pdir, c); changed()
     if cancel(): raise RuntimeError("anulowano")
     if not ok: raise RuntimeError("Claude Code zgłosił błąd - szczegóły w zakładce Claude.")
     cost = final.get("total_cost_usd")
