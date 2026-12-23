@@ -1,4 +1,8 @@
 <!doctype html>
 <html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FancyEdit Studio</title>
 <link rel="icon" href="/static/logo.svg"><link rel="stylesheet" href="/static/fonts/fonts.css"><link rel="stylesheet" href="/static/app.css"></head>
-<body><div id="app"></div><script type="module" src="/static/js/app.js"></script></body></html>
+<body><div id="app"></div>
+<script>/* zamiast pustego okna: powiedz, co jest nie tak */
+(function () { function show(t) { var a = document.getElementById("app"); if (a.childElementCount) return; a.innerHTML = '<div style="max-width:460px;margin:20vh auto;font:15px/1.6 sans-serif;color:#d8d8d6"><b></b><p></p></div>'; a.querySelector("b").textContent = "Edytor nie może się uruchomić"; a.querySelector("p").textContent = t; }
+  if (!window.VideoDecoder || !window.WebGL2RenderingContext) show("To okno nie obsługuje dekodowania wideo albo grafiki. Zaktualizuj Microsoft Edge (razem z nim WebView2) i uruchom program ponownie."); else window.addEventListener("error", function (e) { show((e.message || "Nie wczytał się plik programu.") + " Zamknij program i uruchom go ponownie. Szczegóły są w pliku FancyEditStudio\\log.txt w Twoim folderze użytkownika."); }, true); })();</script>
+<script type="module" src="/static/js/app.js"></script></body></html>

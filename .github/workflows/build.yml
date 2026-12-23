@@ -12,20 +12,45 @@ jobs:
     runs-on: windows-latest
     env:
       PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Budowanie .exe (PyInstaller + ffmpeg)
         run: .\build_exe.bat
         shell: cmd
-      - name: Test dymny (API, MCP, szablony, import, eksport)
+      - name: Testy modelu osi czasu i serwera
         shell: cmd
         run: |
           set PATH=%CD%\dist\FancyEditStudio;%PATH%
-          .buildvenv\Scripts\python tests\smoke.py
+          node --test tests/model.test.mjs || exit /b 1
+          .buildvenv\Scripts\python tests\server.py
+      - name: Test programu (.exe, okno WebView2, import i eksport)
+        shell: cmd
+        run: |
+          set PATH=%CD%\dist\FancyEditStudio;%PATH%
+          set SHOT=%CD%\okno.png
+          call npm install --no-save --no-package-lock playwright-core || exit /b 1
+          node tests/window.mjs dist/FancyEditStudio/FancyEditStudio.exe
+      - name: Test całej ścieżki w Edge
+        shell: cmd
+        run: |
+          set PATH=%CD%\dist\FancyEditStudio;%PATH%
+          set PYTHON=%CD%\.buildvenv\Scripts\python.exe
+          set CHANNEL=msedge
+          node tests/e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: okno
+          path: okno.png
+          if-no-files-found: ignore
       - run: Compress-Archive -Path dist\FancyEditStudio -DestinationPath FancyEditStudio-win.zip
         shell: pwsh
       - uses: actions/upload-artifact@v4

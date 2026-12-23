@@ -1,5 +1,6 @@
 """FancyEdit Studio 4 - serwer lokalny + okno aplikacji. Obraz i dźwięk składa okno (static/js), tu są pliki, ffmpeg, Whisper i most do Claude Code."""
-import os, sys, json, uuid, threading, queue, shutil, socket, traceback, webbrowser, time, re, subprocess, hashlib
+import os, sys, json, uuid, threading, queue, shutil, socket, traceback, webbrowser, time, re, subprocess, hashlib, mimetypes
+for _e, _t in {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".woff2": "font/woff2", ".json": "application/json"}.items(): mimetypes.add_type(_t, _e)   # rejestr Windows potrafi podać .js jako text/plain i okno zostaje puste
 FROZEN = getattr(sys, "frozen", False)
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 EXE_DIR = os.path.dirname(sys.executable) if FROZEN else HERE
@@ -242,7 +243,7 @@ def prepare(d, mid, name, cb, cancel):
         cb(.82, "Miniatury…"); play = os.path.join(md, f"e_{mid}.mp4") if m.get("prepared") else src
         try: m["thumbs"] = M.thumbs(play, os.path.join(md, f"t_{mid}.jpg"), i["dur"], m["w"], m["h"])
         except Exception: traceback.print_exc()
-    if i["audio"]: cb(.9, "Dźwięk…"); M.pcm(src, md, mid)
+    if i["audio"]: cb(.9, "Dźwięk…"); pk = M.peaks(M.pcm(src, md, mid)); m["silent"] = max(pk, default=0) < 9   # poniżej ok. -58 dB: ścieżka jest, ale pusta
     return m
 def start_import(pid, name, src=None, save=None, mid=None):
     d = pdir(pid); mid = mid or "m"+uuid.uuid4().hex[:7]; name = os.path.basename(name)
@@ -353,6 +354,13 @@ def free_port(p=8765):
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", q_)) != 0: return q_
     return p
+def edge_app(url):
+    """Zapas, gdy w systemie nie ma WebView2: to samo okno jako aplikacja Edge. Zwraca False, jeśli nie ma też Edge."""
+    if os.name != "nt": return False
+    for v in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        p = os.path.join(os.environ.get(v) or "", "Microsoft", "Edge", "Application", "msedge.exe")
+        if os.path.isfile(p): subprocess.Popen([p, "--app="+url, "--user-data-dir="+os.path.join(USER, "edge"), "--no-first-run", "--window-size=1600,960"]).wait(); return True
+    return False
 def main():
     from werkzeug.serving import make_server, WSGIRequestHandler
     class HQ(WSGIRequestHandler):
@@ -369,11 +377,17 @@ def main():
     if "--server" in sys.argv: threading.Event().wait()   # testy: sam serwer, bez okna
     try:
         import webview
+        if os.name == "nt":
+            from webview.platforms import winforms
+            if winforms.renderer != "edgechromium": raise RuntimeError("brak WebView2 (okno dostałoby silnik Internet Explorera)")
         webview.settings["ALLOW_DOWNLOADS"] = True
+        if os.environ.get("FANCYEDIT_DEBUG_PORT"): webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["FANCYEDIT_DEBUG_PORT"])   # test okna w CI
         webview.create_window("FancyEdit Studio", url, js_api=Api(), width=1600, height=960, min_size=(1100, 700), background_color="#141415")
         webview.start(private_mode=False, storage_path=os.path.join(USER, "webview"))
     except Exception:
-        print("Okno aplikacji niedostępne, otwieram przeglądarkę:\n"+traceback.format_exc(), flush=True); webbrowser.open(url)
+        print("Okno aplikacji niedostępne, otwieram przeglądarkę:\n"+traceback.format_exc(), flush=True)
+        if edge_app(url): return
+        webbrowser.open(url)
         try: threading.Event().wait()
         except KeyboardInterrupt: pass
 if __name__ == "__main__": main()
